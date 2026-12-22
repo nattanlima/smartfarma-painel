@@ -706,7 +706,7 @@ function abrePedido() {
     var bS = $('#pedSim'), bR = $('#pedReal'); bS.disabled = bR.disabled = true; $('#pedRes').innerHTML = '<div class="sk" style="height:50px"></div>';
     apiPed('pedido', { modo: modo, nota: S.nota, pagamento: { id: S.pag.id, troco: S.pag.troco, conferido: !!S.pag.conferido }, cliente: { id: c ? c.id : 0, nome: c ? c.nome : (P.contactName || ''), cpf: S.cpf }, endereco: enderecoPedido() }).then(function (j) {
       bS.disabled = bR.disabled = false;
-      if (!j.ok) { $('#pedRes').innerHTML = '<div class="aviso" style="border-color:var(--red);color:var(--red)">' + esc(ERROS_PED[j.erro] || ('Não deu certo: ' + j.erro)) + '</div>'; return; }
+      if (!j.ok) { $('#pedRes').innerHTML = '<div class="aviso" style="border-color:var(--red);color:var(--red)">' + esc(ERROS_PED[j.erro] || ('Não deu certo: ' + j.erro)) + (j.bruto ? '<div style="margin-top:6px;font-size:11px;color:var(--muted,#667);word-break:break-all">Resposta da Trier: ' + esc(j.bruto) + '</div>' : '') + '</div>'; return; }
       var cf = j.conferencia || {};
       var det = 'Ref ' + esc(j.ref) + ' · total ' + brl(Number(cf.conf_total || j.total)) + ' · ' + (cf.conf_itens || 0) + ((cf.conf_itens || 0) === 1 ? ' item' : ' itens') + ' · vendedor ' + esc(cf.conf_vendedor) + ' · ' + esc(cf.conf_transporte || '') + ' · ' + esc(cf.conf_pag || '');
       if (j.modo === 'real') { S.status = 'pedido'; S.pedidoRef = j.ref; fechaModal(); toast('Pedido ' + j.ref + ' criado no ERP'); desenhaPedido(); }
