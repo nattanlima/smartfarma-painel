@@ -683,7 +683,7 @@ function enviaLink() {
     disparo(function (tx) { return { texto: tx }; }, function () { return { tipo: 'envio_produto', ref: 'link', valor: t.tot, detalhe: 'link cielo' }; });
   });
 }
-var ERROS_PED = { sem_vinculo: 'Seu usuário não está vinculado a um vendedor do ERP. Peça ao administrador para fazer o vínculo.', pagamento: 'Escolha a forma de pagamento.', pagamento_nao_conferido: 'Marque "Pagamento conferido" antes de criar o pedido.', cpf: 'Informe o CPF para a nota ou escolha consumidor final.', endereco: 'Escolha ou digite o endereço de entrega.', carrinho_vazio: 'O carrinho está vazio.', lojas_misturadas: 'O carrinho tem itens de lojas diferentes: deixe só uma loja.', ja_criado: 'Este carrinho já virou pedido.', frete: 'Taxa de entrega fora do limite (até R$ 50,00).', real_bloqueado: 'A criação de pedido real ainda está em teste. Use "Simular".', ticket: 'Abra o painel pelo ticket.', usuario: 'Abra o painel pelo ticket.' };
+var ERROS_PED = { sem_vinculo: 'Seu usuário não está vinculado a um vendedor do ERP. Peça ao administrador para fazer o vínculo.', pagamento: 'Escolha a forma de pagamento.', pagamento_nao_conferido: 'Marque "Pagamento conferido" antes de criar o pedido.', cpf: 'Informe o CPF ou CNPJ do cliente (só números).', cpf_trier: 'A Trier só aceita pedido com o CPF ou CNPJ do cliente. Marque "No CPF" e informe o documento. Consumidor final sem CPF ainda não é aceito.', endereco: 'Escolha ou digite o endereço de entrega.', carrinho_vazio: 'O carrinho está vazio.', lojas_misturadas: 'O carrinho tem itens de lojas diferentes: deixe só uma loja.', ja_criado: 'Este carrinho já virou pedido.', frete: 'Taxa de entrega fora do limite (até R$ 50,00).', real_bloqueado: 'A criação de pedido real ainda está em teste. Use "Simular".', ticket: 'Abra o painel pelo ticket.', usuario: 'Abra o painel pelo ticket.' };
 /* endereço digitado: busca por CEP ou rua e Enter para o próximo campo ficam em painel-endereco.js */
 var END = window.PainelEndereco ? window.PainelEndereco({ $: $, $$: $$, S: S, esc: esc, salva: function () { salvaCarrinho(); } }) : { html: function () { return ''; }, liga: function () {} };
 function enderecoPedido() {
@@ -703,6 +703,7 @@ function abrePedido() {
     '<div id="pedRes" style="margin-top:12px"></div><div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px;flex-wrap:wrap"><button class="bt sec" id="pedCancela">Voltar</button><button class="bt sec" id="pedSim">Simular (não grava)</button><button class="bt pri" id="pedReal">Criar pedido no ERP</button></div>');
   $('#pedCancela').onclick = fechaModal;
   var vai = function (modo) {
+    if (modo === 'real' && S.nota !== 'cliente') { $('#pedRes').innerHTML = '<div class="aviso" style="border-color:var(--red);color:var(--red)">' + esc(ERROS_PED.cpf_trier) + '</div>'; return; }
     var bS = $('#pedSim'), bR = $('#pedReal'); bS.disabled = bR.disabled = true; $('#pedRes').innerHTML = '<div class="sk" style="height:50px"></div>';
     apiPed('pedido', { modo: modo, nota: S.nota, pagamento: { id: S.pag.id, troco: S.pag.troco, conferido: !!S.pag.conferido }, cliente: { id: c ? c.id : 0, nome: c ? c.nome : (P.contactName || ''), cpf: S.cpf }, endereco: enderecoPedido() }).then(function (j) {
       bS.disabled = bR.disabled = false;
