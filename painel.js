@@ -4,6 +4,9 @@ var API = 'https://prismen8n.prismeapp.com.br/webhook/smartfarma-painel';
 var API_PROMO = 'https://prismen8n.prismeapp.com.br/webhook/smartfarma-painel-promos'; /* [FLOW SMARTFARMA] 18: promoções do Trier (vigência, campanha por pagamento, leve mais pague menos) */
 var FORMA_PAG = { '1': 'DINHEIRO', '2': 'CARTAO', '3': 'CARTAO', '9': 'CARTAO' }; /* condição de pagamento do Trier por botão do painel (Pix entra como cartão 4 na condição CARTAO) */
 var NOME_FORMA = { CARTAO: 'cartão', DINHEIRO: 'dinheiro' };
+var EMO_FORMA = { CARTAO: '💳', DINHEIRO: '💵' };
+var EMO_PAG = { '9': '📲', '2': '💳', '3': '💳', '1': '💵' };
+var NUM_EMO = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟'];
 var LOJAS = { 3: 'Filial 3' }; /* Smart Farma: token do Trier é de uma filial só (3). Nome da loja a confirmar. */
 var LOJA_PADRAO = 3, CLIENTE_NOME = 'Smart Farma';
 var TAXA_FLOW = 3.00 /* CONFIG: taxa padrão de entrega, a confirmar com a Smart Farma (no Trier a taxa sai como produto 56401) */, TAXA_MAX = 50, VENCE_AVISO = 90; /* validade: avisa quando o lote mais próximo vence em até 90 dias */ /* mesma taxa fixa do Flow (TAXA_ENTREGA no ROUTER do 01); o atendente pode editar */
@@ -500,17 +503,17 @@ function msgEnvio(e) {
   return { ticket_nao_aberto: 'Aceite o ticket no Prisme antes de enviar', sessao: 'A sessão do Prisme expirou: recarregue a página', ticket: 'Este painel é de outro ticket: abra de novo', sem_resposta: 'O Prisme não respondeu. Confira se o script do painel está atualizado' }[e] || ('Não enviou: ' + e);
 }
 function textoProduto(p) {
-  var l = ['*' + p.nome + '*'], pr = p.promo, fims = [];
-  if (p.lab) l.push(cap(p.lab));
+  var l = ['🛍️ *' + p.nome + '*'], pr = p.promo, fims = [];
+  if (p.lab) l.push('🏷️ ' + cap(p.lab));
   l.push('');
-  if (p.de > p.por + 0.004) { l.push('De ~' + brl(p.de) + '~ por *' + brl(p.por) + '*'); if (pr && pr.fim) fims.push(pr.fim); }
-  else l.push('*' + brl(p.por) + '*');
+  if (p.de > p.por + 0.004) { l.push('🔥 De ~' + brl(p.de) + '~ por *' + brl(p.por) + '*'); if (pr && pr.fim) fims.push(pr.fim); }
+  else l.push('💰 *' + brl(p.por) + '*');
   if (pr) {
-    Object.keys(pr.forma).forEach(function (f) { l.push('No ' + NOME_FORMA[f] + ', sai por *' + brl(pr.forma[f].p) + '*'); fims.push(pr.forma[f].fim); });
-    pr.prog.forEach(function (g) { l.push('Levando ' + g.q + ', sai por *' + brl(g.p) + '* cada' + (todasFormas(g.pags) ? '' : ' no ' + g.pags.map(function (x) { return NOME_FORMA[x] || x.toLowerCase(); }).join(' ou ')) + '.'); fims.push(g.fim); });
+    Object.keys(pr.forma).forEach(function (f) { l.push(EMO_FORMA[f] + ' No ' + NOME_FORMA[f] + ', sai por *' + brl(pr.forma[f].p) + '*'); fims.push(pr.forma[f].fim); });
+    pr.prog.forEach(function (g) { l.push('🔥 Levando ' + g.q + ', sai por *' + brl(g.p) + '* cada' + (todasFormas(g.pags) ? '' : ' no ' + g.pags.map(function (x) { return NOME_FORMA[x] || x.toLowerCase(); }).join(' ou ')) + '.'); fims.push(g.fim); });
   }
-  var fim = fims.filter(Boolean).sort()[0]; if (fim) l.push('_Oferta válida até ' + fimOferta(fim) + '._');
-  if (p.receita) l.push('', 'Precisa da receita, que fica retida na farmácia.');
+  var fim = fims.filter(Boolean).sort()[0]; if (fim) l.push('⏳ _Oferta válida até ' + fimOferta(fim) + '._');
+  if (p.receita) l.push('', '📋 Precisa da receita, que fica retida na farmácia.');
   return l.join('\n');
 }
 function modalEnvio(tit, sub, texto, extra) {
@@ -556,22 +559,22 @@ function dadosOrcamento() {
   return { t: t, eco: r2(eco), itens: itens, endTxt: endTxt, pag: NOME_PAG_CLI[S.pag.id] || '', troco: troco > t.tot ? troco : 0, data: new Date().toLocaleDateString('pt-BR') };
 }
 function textoOrcamento() {
-  var d = dadosOrcamento(), compacto = d.itens.length > 6, l = ['*Orçamento ' + CLIENTE_NOME + '*', '_' + d.data + '_', ''];
+  var d = dadosOrcamento(), compacto = d.itens.length > 6, l = ['🧾 *Orçamento ' + CLIENTE_NOME + '*', '📅 _' + d.data + '_', ''];
   d.itens.forEach(function (i, k) {
-    if (compacto) { l.push('• ' + i.qtd + 'x ' + i.nome + ': *' + brl(i.tot) + '*' + (i.de ? ' _oferta_' : '')); return; }
+    if (compacto) { l.push('🔸 ' + i.qtd + 'x ' + i.nome + ': *' + brl(i.tot) + '*' + (i.de ? ' 🔥' : '')); return; }
     var un = (i.de ? '~' + brl(i.de) + '~ ' : '') + brl(i.un);
-    l.push((k + 1) + '. *' + i.nome + '*');
-    l.push(i.qtd > 1 ? '   ' + i.qtd + ' x ' + un + ' = *' + brl(i.tot) + '*' : '   ' + (i.de ? '~' + brl(i.de) + '~ ' : '') + '*' + brl(i.un) + '*');
-    if (i.prox) l.push('   _Levando ' + i.prox.q + ', sai ' + brl(i.prox.p) + ' cada._');
+    l.push((NUM_EMO[k] || (k + 1) + '.') + ' *' + i.nome + '*');
+    l.push((i.qtd > 1 ? '      ' + i.qtd + ' x ' + un + ' = *' + brl(i.tot) + '*' : '      ' + (i.de ? '~' + brl(i.de) + '~ ' : '') + '*' + brl(i.un) + '*') + (i.de ? ' 🔥' : ''));
+    if (i.prox) l.push('      💡 _Levando ' + i.prox.q + ', sai ' + brl(i.prox.p) + ' cada._');
   });
   l.push('');
-  if (S.entrega === 'delivery') l.push('Subtotal: ' + brl(d.t.sub), 'Entrega: ' + brl(d.t.tx));
-  l.push('*Total: ' + brl(d.t.tot) + '*');
-  if (d.eco > 0.009) l.push('Você economiza ' + brl(d.eco) + ' com as ofertas.');
+  if (S.entrega === 'delivery') l.push('🛒 Subtotal: ' + brl(d.t.sub), '🛵 Entrega: ' + brl(d.t.tx));
+  l.push('💰 *Total: ' + brl(d.t.tot) + '*');
+  if (d.eco > 0.009) l.push('🎉 Você economiza *' + brl(d.eco) + '* com as ofertas!');
   l.push('');
-  l.push(S.entrega === 'delivery' ? 'Entrega em: ' + (d.endTxt || 'endereço a confirmar') + '.' : 'Retirada na loja.');
-  if (d.pag) l.push('Pagamento: ' + d.pag + (d.troco ? ', troco para ' + brl(d.troco) : '') + '.');
-  l.push('', 'Valores de hoje, sujeitos ao estoque.', 'Posso confirmar o seu pedido?');
+  l.push(S.entrega === 'delivery' ? '📍 Entrega em: ' + (d.endTxt || 'endereço a confirmar') + '.' : '🏪 Retirada na loja.');
+  if (d.pag) l.push(EMO_PAG[S.pag.id] + ' Pagamento: ' + d.pag + (d.troco ? ', troco para ' + brl(d.troco) : '') + '.');
+  l.push('', '⏰ _Valores de hoje, sujeitos ao estoque._', '✅ Posso confirmar o seu pedido?');
   return l.join('\n');
 }
 function imagemOrcamento() {
@@ -656,7 +659,7 @@ function enviaPix() {
   apiPed('pix', { total: t.tot, ref: 'SF-A' + CTX.ticketId }).then(function (j) {
     b.disabled = false; b.innerHTML = SVG.send + ' Enviar Pix de ' + brl(t.tot);
     if (!j.ok) return toast('Não gerou o Pix: ' + (j.erro || 'erro'));
-    var txt = 'Para pagar com Pix, copie o código da próxima mensagem e cole no app do seu banco.\nValor: *' + brl(j.total) + '*\nSe preferir, use a chave CNPJ ' + j.chave + ' (' + j.titular + ').\nDepois de pagar, mande o comprovante aqui.';
+    var txt = '📲 *Pagamento com Pix*\n\nCopie o código da próxima mensagem e cole no app do seu banco, na opção Pix copia e cola.\n💰 Valor: *' + brl(j.total) + '*\n🔑 Se preferir, use a chave CNPJ ' + j.chave + ' (' + j.titular + ').\n\n🧾 Depois de pagar, mande o comprovante aqui.';
     modalEnvio('Enviar Pix ao cliente', 'Vão duas mensagens: este texto e o código copia e cola sozinho, para facilitar copiar.', txt,
       '<div class="aviso" style="margin-top:10px;word-break:break-all;font-family:monospace;font-size:12px">' + esc(j.codigo) + '</div>');
     var bt = $('#envOk');
