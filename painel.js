@@ -436,6 +436,7 @@ function contexto(extra) {
   $('#cliCorpo').innerHTML = '<div class="sk" style="height:120px"></div><div class="sk"></div>';
   api('contexto', extra || {}).then(function (j) {
     if (!j.ok) { $('#cliCorpo').innerHTML = '<div class="vaz">' + esc(msgErro(j)) + '</div>'; return; }
+    if (extra && extra.cpf) S.cpfBuscado = extra.cpf;
     S.ctx = j; if (!S.cpf) S.cpf = cpfInicial(); desenhaCliente(); desenhaCompras(); desenhaPedido(); titulo();
   });
 }
@@ -629,6 +630,14 @@ var API_PED = 'https://prismen8n.prismeapp.com.br/webhook/smartfarma-painel-pedi
 var PAGS = [{ id: '9', nome: 'Pix' }, { id: '2', nome: 'Crédito' }, { id: '3', nome: 'Débito' }, { id: '1', nome: 'Dinheiro' }]; /* Smart Farma: sem link de pagamento; cartão na maquininha, crédito (Trier 2) ou débito (Trier 3) */
 function apiPed(acao, extra) { return api(acao, Object.assign({ __url: API_PED }, extra || {})); }
 function precisaConferir() { return S.pag.id === '9' || S.pag.id === '17'; }
+function cpfValido(v) { v = String(v || ''); return v.length === 11 || v.length === 14; }
+function clienteDoCpf() { var c = S.ctx && S.ctx.cliente; return c && S.cpf && String(c.cpf || '').replace(/\D/g, '') === S.cpf ? c : null; }
+function clientePedido() {
+  var c = S.ctx && S.ctx.cliente;
+  if (S.nota !== 'cliente') return { id: c ? c.id : 0, nome: c ? c.nome : (P.contactName || '') };
+  var ce = clienteDoCpf(); if (ce) return { id: ce.id, nome: ce.nome };
+  return { id: 0, nome: S.nomeNovo || '' };
+}
 function cpfInicial() { var c = S.ctx && S.ctx.cliente; return String((c && c.cpf) || CTX.contactCPFCNPJ || '').replace(/\D/g, ''); }
 function htmlPagamento() {
   var t = totais(), h = '<div class="seg" id="segPag" style="width:100%;flex-wrap:wrap">' + PAGS.map(function (p) { return '<button data-pg="' + p.id + '" style="flex:1"' + (S.pag.id === p.id ? ' class="on"' : '') + '>' + p.nome + '</button>'; }).join('') + '</div>';
@@ -638,7 +647,13 @@ function htmlPagamento() {
   if (S.pag.id === '2' || S.pag.id === '3') h += '<div class="aviso" style="margin-top:10px">Cartão na entrega ou na retirada.</div>';
   if (precisaConferir()) h += '<label class="chk" style="margin-top:10px"><input type="checkbox" id="pagOk"' + (S.pag.conferido ? ' checked' : '') + '> Pagamento conferido</label>';
   h += '<p class="rot" style="margin-top:14px">Nota fiscal</p><div class="seg" id="segNota" style="width:100%"><button data-nt="cliente" style="flex:1"' + (S.nota === 'cliente' ? ' class="on"' : '') + '>No CPF</button><button data-nt="consumidor" style="flex:1"' + (S.nota === 'consumidor' ? ' class="on"' : '') + '>Consumidor final</button></div>';
-  if (S.nota === 'cliente') h += '<input class="in" id="cpfNota" inputmode="numeric" placeholder="CPF do cliente" style="margin-top:8px" value="' + esc(cpfF(S.cpf)) + '">';
+  if (S.nota === 'cliente') {
+    h += '<input class="in" id="cpfNota" inputmode="numeric" placeholder="CPF ou CNPJ do cliente" style="margin-top:8px" value="' + esc(cpfF(S.cpf)) + '">';
+    var ce = clienteDoCpf();
+    if (ce) h += '<div class="aviso" style="margin-top:8px">Cadastro no Trier: <b>' + esc(cap(ce.nome)) + '</b> (cód. ' + esc(ce.id) + '). O pedido usa este cadastro.</div>';
+    else if (cpfValido(S.cpf) && S.cpfBuscado === S.cpf) h += '<div class="aviso" style="margin-top:8px">CPF sem cadastro no Trier. O pedido cria o cadastro com o nome abaixo.</div><input class="in" id="nomeNovo" placeholder="Nome completo do cliente" style="margin-top:8px" value="' + esc(S.nomeNovo || '') + '">';
+    else if (cpfValido(S.cpf)) h += '<div class="aviso" style="margin-top:8px">Buscando o CPF no Trier...</div>';
+  }
   return h;
 }
 function htmlPedidoFeito() {
@@ -647,7 +662,8 @@ function htmlPedidoFeito() {
 function ligaPagamento() {
   $$('[data-pg]').forEach(function (b) { b.onclick = function () { S.pag = { id: b.dataset.pg, troco: '', conferido: false }; salvaCarrinho(); desenhaPedido(); }; });
   $$('[data-nt]').forEach(function (b) { b.onclick = function () { S.nota = b.dataset.nt; desenhaPedido(); }; });
-  var c = $('#cpfNota'); if (c) c.onchange = function () { S.cpf = this.value.replace(/\D/g, ''); };
+  var c = $('#cpfNota'); if (c) c.onchange = function () { S.cpf = this.value.replace(/\D/g, ''); if (cpfValido(S.cpf) && !clienteDoCpf() && S.cpfBuscado !== S.cpf) { contexto({ cpf: S.cpf }); } desenhaPedido(); };
+  var nn = $('#nomeNovo'); if (nn) nn.onchange = function () { S.nomeNovo = this.value.replace(/\s+/g, ' ').trim(); };
   var tr = $('#troco'); if (tr) tr.onchange = function () { S.pag.troco = this.value.trim(); };
   var ok = $('#pagOk'); if (ok) ok.onchange = function () { S.pag.conferido = this.checked; desenhaPedido(); };
   var px = $('#btnPix'); if (px) px.onclick = enviaPix;
@@ -699,13 +715,20 @@ function abrePedido() {
   abreModal('<h2 style="margin:0 0 10px;color:var(--tit);font-size:17px">Conferir pedido</h2>' + linhas +
     (t.tx ? '<div class="lin"><span>Taxa de entrega</span><b>' + brl(t.tx) + '</b></div>' : '') +
     '<div class="tot"><span>Total</span><span>' + brl(t.tot) + '</span></div>' +
-    '<div class="grade" style="margin-top:12px"><div><small>Cliente</small><b style="font-size:13px">' + esc(c ? cap(c.nome) : (P.contactName || 'Sem cadastro')) + '</b></div><div><small>Entrega</small><b style="font-size:13px">' + (S.entrega === 'delivery' ? esc(cap([en.rua, en.numero].filter(Boolean).join(', ') || 'sem endereço')) : 'Retirada na loja ' + LOJAS[S.loja]) + '</b></div><div><small>Pagamento</small><b style="font-size:13px">' + (pg ? pg.nome + (precisaConferir() ? (S.pag.conferido ? ', conferido' : ', não conferido') : '') : 'não escolhido') + '</b></div><div><small>Nota</small><b style="font-size:13px">' + (S.nota === 'cliente' ? 'CPF ' + esc(cpfF(S.cpf) || 'não informado') : 'Consumidor final') + '</b></div></div>' +
+    '<div class="grade" style="margin-top:12px"><div><small>Cliente</small><b style="font-size:13px">' + esc(cap(clientePedido().nome) || 'Sem cadastro') + (S.nota === 'cliente' ? (clienteDoCpf() ? '' : ' <span style="font-weight:400;color:var(--sub)">(cadastro novo)</span>') : '') + '</b></div><div><small>Entrega</small><b style="font-size:13px">' + (S.entrega === 'delivery' ? esc(cap([en.rua, en.numero].filter(Boolean).join(', ') || 'sem endereço')) : 'Retirada na loja ' + LOJAS[S.loja]) + '</b></div><div><small>Pagamento</small><b style="font-size:13px">' + (pg ? pg.nome + (precisaConferir() ? (S.pag.conferido ? ', conferido' : ', não conferido') : '') : 'não escolhido') + '</b></div><div><small>Nota</small><b style="font-size:13px">' + (S.nota === 'cliente' ? 'CPF ' + esc(cpfF(S.cpf) || 'não informado') : 'Consumidor final') + '</b></div></div>' +
     '<div id="pedRes" style="margin-top:12px"></div><div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px;flex-wrap:wrap"><button class="bt sec" id="pedCancela">Voltar</button><button class="bt sec" id="pedSim">Simular (não grava)</button><button class="bt pri" id="pedReal">Criar pedido no ERP</button></div>');
   $('#pedCancela').onclick = fechaModal;
   var vai = function (modo) {
-    if (modo === 'real' && S.nota !== 'cliente') { $('#pedRes').innerHTML = '<div class="aviso" style="border-color:var(--red);color:var(--red)">' + esc(ERROS_PED.cpf_trier) + '</div>'; return; }
+    var avisa = function (m) { $('#pedRes').innerHTML = '<div class="aviso" style="border-color:var(--red);color:var(--red)">' + esc(m) + '</div>'; };
+    if (modo === 'real' && S.nota !== 'cliente') return avisa(ERROS_PED.cpf_trier);
+    if (modo === 'real' && !clienteDoCpf()) {
+      if (!cpfValido(S.cpf)) return avisa(ERROS_PED.cpf);
+      if (S.cpfBuscado !== S.cpf) { contexto({ cpf: S.cpf }); return avisa('Conferindo o CPF no Trier. Tente de novo em alguns segundos.'); }
+      if ((S.nomeNovo || '').split(' ').filter(Boolean).length < 2) return avisa('CPF sem cadastro no Trier: informe o nome completo do cliente (nome e sobrenome) para criar o cadastro.');
+    }
+    var cp = clientePedido();
     var bS = $('#pedSim'), bR = $('#pedReal'); bS.disabled = bR.disabled = true; $('#pedRes').innerHTML = '<div class="sk" style="height:50px"></div>';
-    apiPed('pedido', { modo: modo, nota: S.nota, pagamento: { id: S.pag.id, troco: S.pag.troco, conferido: !!S.pag.conferido }, cliente: { id: c ? c.id : 0, nome: c ? c.nome : (P.contactName || ''), cpf: S.cpf }, endereco: enderecoPedido() }).then(function (j) {
+    apiPed('pedido', { modo: modo, nota: S.nota, pagamento: { id: S.pag.id, troco: S.pag.troco, conferido: !!S.pag.conferido }, cliente: { id: cp.id, nome: cp.nome, cpf: S.cpf }, endereco: enderecoPedido() }).then(function (j) {
       bS.disabled = bR.disabled = false;
       if (!j.ok) { $('#pedRes').innerHTML = '<div class="aviso" style="border-color:var(--red);color:var(--red)">' + esc(ERROS_PED[j.erro] || ('Não deu certo: ' + j.erro)) + (j.bruto ? '<div style="margin-top:6px;font-size:11px;color:var(--muted,#667);word-break:break-all">Resposta da Trier: ' + esc(j.bruto) + '</div>' : '') + '</div>'; return; }
       var cf = j.conferencia || {};
