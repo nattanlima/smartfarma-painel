@@ -70,7 +70,8 @@ var store = (function () { try { var k = '__t'; localStorage.setItem(k, '1'); lo
 function lsGet(k, d) { if (!store) return d; try { var v = store.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } }
 function lsSet(k, v) { if (!store) return; try { store.setItem(k, JSON.stringify(v)); } catch (e) {} }
 /* ---------- [perf] memória da sessão: sobrevive à troca de ticket (o iframe recarrega) e some quando a aba do Prisme fecha ---------- */
-var FOTOS = false; /* Smart Farma sem fotos (o nó MONTA FOTOS do 11 devolve vazio): não chama o webhook à toa */
+var FOTOS = true; /* fotos da biblioteca por EAN (Supabase, ação fotos do 11, sem Trier). Miniaturas e 'sem foto' ficam na sessão (FOTO_TTL): voltar à busca ou ao ticket não pede de novo */
+var FOTO_TTL = 12 * 3600e3, FOTO_MAX = 150;
 var LER_CARRINHO_NA_ABERTURA = true; /* true: 1 leitura da Data Table (0 Trier) na 1a abertura do ticket nesta aba. false: zero webhook ao abrir, o carrinho salvo só aparece na 1a alteração */
 var DWELL = 600; /* ms parado na conversa antes de ler o carrinho: quem só passa pelo ticket não dispara nada */
 var TTL = { carrinho: 12 * 3600e3, contexto: 30 * 60e3, buscaFresca: 90e3, buscaVolta: 10 * 60e3, detalhe: 60e3 };
@@ -88,7 +89,7 @@ var CACHE = (function () {
       var s = JSON.stringify({ em: Date.now(), d: d }); if (!ss) { mem[k] = s; return; }
       var novo = false;
       try { novo = ss.getItem('sf:' + k) == null; ss.setItem('sf:' + k, s); delete mem[k]; }
-      catch (e) { limpa('b:', 3); limpa('det:', 5); try { ss.setItem('sf:' + k, s); delete mem[k]; } catch (e2) { mem[k] = s; } } /* cota estourada: tira buscas e detalhes antigos e tenta de novo */
+      catch (e) { limpa('b:', 3); limpa('det:', 5); limpa('f:', 40); try { ss.setItem('sf:' + k, s); delete mem[k]; } catch (e2) { mem[k] = s; } } /* cota estourada: tira buscas e detalhes antigos e tenta de novo */
       if (novo && max) limpa(k.slice(0, k.indexOf(':') + 1), max); /* LRU: só confere o tamanho quando entra chave nova */
     },
     del: function (k) { delete mem[k]; if (ss) try { ss.removeItem('sf:' + k); } catch (e) {} },
@@ -434,15 +435,36 @@ $('#filtros').addEventListener('change', function (e) {
 });
 $('#chips').addEventListener('click', function (e) { var b = e.target.closest('[data-c]'); if (!b) return; S.filtro[b.dataset.c] = !S.filtro[b.dataset.c]; desenhaFiltros(); desenhaLista(); });
 function img(id) { var b = S.fotos[id]; if (!b) return 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#cbd5e1" stroke-width="1.6"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/></svg>'); var t = b.slice(0, 5) === 'iVBOR' ? 'png' : (b.slice(0, 5) === 'UklGR' ? 'webp' : 'jpeg'); return 'data:image/' + t + ';base64,' + b; }
+var fotoPausa = 0, grandes = {};
+function fotoLocal(id) { /* true: já sabe se tem foto (memória ou sessão), não precisa pedir */
+  if (id in S.fotos) return true;
+  var c = CACHE.get('f:' + id, FOTO_TTL); if (!c) return false;
+  S.fotos[id] = c.d; return true;
+}
+function pintaFotos() { $$('img[data-id]').forEach(function (el) { var id = el.dataset.id; if (S.fotos[id] && el.dataset.f !== '1') { el.src = img(id); el.dataset.f = '1'; } }); }
 function pedeFotos(ids) {
-  if (!FOTOS) return; /* [perf] Smart Farma sem fotos: nenhum webhook */
-  ids = ids.filter(function (id) { return !(id in S.fotos); }).slice(0, 60); if (!ids.length) return;
-  api('fotos', { ids: ids }).then(function (j) {
-    if (!j.ok || !j.fotos) return;
-    ids.forEach(function (id) { if (!(id in j.fotos)) S.fotos[id] = ''; }); /* sem foto: não pede de novo */
-    Object.keys(j.fotos).forEach(function (k) { S.fotos[k] = j.fotos[k]; });
-    $$('img[data-id]').forEach(function (el) { if (S.fotos[el.dataset.id]) el.src = img(el.dataset.id); });
+  if (!FOTOS) return Promise.resolve();
+  var falta = ids.map(Number).filter(function (id, k, a) { return id > 0 && a.indexOf(id) === k && !fotoLocal(id); }).slice(0, 60);
+  pintaFotos();
+  if (!falta.length || Date.now() < fotoPausa) return Promise.resolve();
+  return api('fotos', { ids: falta }).then(function (j) {
+    if (!j.ok || !j.fotos) { fotoPausa = Date.now() + 60e3; return; } /* falhou: não marca 'sem foto' e espera 1 min antes de pedir de novo */
+    falta.forEach(function (id) { var b = j.fotos[id] || ''; S.fotos[id] = b; CACHE.set('f:' + id, b, FOTO_MAX); });
+    pintaFotos();
   });
+}
+var tFotoCar;
+function fotosCarrinho() { /* miniaturas do carrinho: as que vieram da busca já estão na sessão; só o que falta sai numa chamada, depois de 0,8 s e com a aba à vista */
+  if (!FOTOS || !S.cart.length) return;
+  var ids = S.cart.map(function (i) { return Number(i.id); }); ids.forEach(fotoLocal);
+  if (ids.every(function (id) { return id in S.fotos; })) return;
+  clearTimeout(tFotoCar); var tk = CTX.ticketId;
+  tFotoCar = setTimeout(function () { if (!document.hidden && CTX.ticketId === tk) pedeFotos(S.cart.map(function (i) { return Number(i.id); })); }, 800);
+}
+function fotoGrande(id) { /* foto grande para o cliente: só foto real do produto (o servidor não manda genérica) */
+  if (!FOTOS) return Promise.resolve('');
+  if (id in grandes) return Promise.resolve(grandes[id]);
+  return api('fotos', { grandes: [id] }).then(function (j) { if (!j.ok) return ''; var b = (j.grandes && j.grandes[id]) || ''; grandes[id] = b; return b; });
 }
 function desenhaLista() {
   var vis = S.itens.filter(passa), o = S.origem || {};
@@ -555,7 +577,7 @@ function addCarrinho(p) {
 }
 function totais() { var sub = S.cart.reduce(function (s, i) { return s + i.preco * i.qtd; }, 0); var tx = S.entrega === 'delivery' ? (Number(S.taxa) || 0) : 0; return { sub: sub, tx: tx, tot: sub + tx, n: S.cart.reduce(function (s, i) { return s + i.qtd; }, 0) }; }
 function desenhaPedido() {
-  reprecifica();
+  reprecifica(); fotosCarrinho();
   var c = S.ctx && S.ctx.cliente, t = totais(), ends = (S.ctx && S.ctx.enderecos) || [];
   var cli = '<div class="card"><div class="pcli"><div class="av">' + (c ? esc(ini(c.nome)) : SVG.user) + '</div><div style="min-width:0"><b>' + esc(c ? cap(c.nome) : (P.contactName || 'Cliente')) + '</b><span>' +
     (c ? 'Cód ERP ' + c.id + (c.cpf ? ' · CPF ' + esc(cpfF(c.cpf)) : '') : (S.ctx ? 'Sem cadastro no ERP' : (ctxP ? 'Carregando cliente...' : 'Cadastro do ERP vem ao iniciar o pedido'))) + '</span></div><button class="lnk" style="margin-left:auto;font-size:12.5px" id="vCli">ver</button></div></div>';
@@ -745,8 +767,8 @@ function abreEnvioProduto(p) {
   var foto = null;
   modalEnvio('Enviar produto ao cliente', 'Confira o texto. Ele sai no WhatsApp como mensagem sua.', textoProduto(p),
     '<label class="chk" id="envFotoL" hidden style="margin-top:10px"><input type="checkbox" id="envFoto" checked> Enviar com a foto do produto</label><img id="envImg" hidden alt="" style="max-width:140px;border-radius:12px;margin-top:6px;border:1px solid var(--borda)">');
-  if (FOTOS) api('fotos', { grandes: [p.id] }).then(function (j) { /* [perf] */
-    if (j.ok && j.grandes && j.grandes[p.id] && $('#envImg')) { foto = j.grandes[p.id]; $('#envFotoL').hidden = false; $('#envImg').src = 'data:image/jpeg;base64,' + foto; $('#envImg').hidden = false; }
+  fotoGrande(Number(p.id)).then(function (b) {
+    if (!b || !$('#envImg')) return; foto = b; $('#envFotoL').hidden = false; $('#envImg').src = 'data:image/jpeg;base64,' + b; $('#envImg').hidden = false;
   });
   disparo(function (txt) { var com = foto && $('#envFoto').checked; return com ? { legenda: '🛍️ ' + p.nome, imagem: { b64: foto, nome: 'produto-' + p.id + '.jpg', mime: 'image/jpeg' }, texto: txt } : { texto: txt }; },
     function (ok) { return { tipo: 'envio_produto', ref: String(p.id), valor: p.por, detalhe: ok ? 'enviado' : '' }; });
@@ -759,7 +781,7 @@ function dadosOrcamento() {
   var itens = S.cart.map(function (i) {
     var cheio = i.de > i.preco + 0.004; if (cheio) eco += (i.de - i.preco) * i.qtd;
     var pr = promoDe(i.id, i.de > 0 ? i.de : i.preco), prox = pr ? pr.prog.filter(function (g) { return i.qtd < g.q && g.p < i.preco - 0.004; })[0] : null;
-    return { nome: i.nome, qtd: i.qtd, un: i.preco, de: cheio ? i.de : 0, tot: r2(i.preco * i.qtd), prox: prox };
+    return { id: Number(i.id), nome: i.nome, qtd: i.qtd, un: i.preco, de: cheio ? i.de : 0, tot: r2(i.preco * i.qtd), prox: prox };
   });
   var endTxt = S.entrega === 'delivery' ? cap([[en.rua, en.numero].filter(Boolean).join(', '), en.bairro].filter(Boolean).join(', ')) : '';
   var troco = S.pag.id === '1' ? valorDigitado(S.pag.troco) : 0;
@@ -784,8 +806,19 @@ function textoOrcamento() {
   l.push('', '⏰ _Valores de hoje, sujeitos ao estoque._', '✅ Posso confirmar o seu pedido?');
   return l.join('\n');
 }
-function imagemOrcamento() {
+function fotosOrcamento() { /* miniaturas dos itens do carrinho, já decodificadas, para desenhar na imagem do orçamento (no máximo 3 s) */
+  var ids = S.cart.map(function (i) { return Number(i.id); });
+  return pedeFotos(ids).then(function () {
+    var imgs = {};
+    var cargas = ids.filter(function (id) { return S.fotos[id]; }).map(function (id) {
+      return new Promise(function (ok) { var im = new Image(); im.onload = function () { imgs[id] = im; ok(); }; im.onerror = function () { ok(); }; im.src = img(id); });
+    });
+    return Promise.race([Promise.all(cargas), new Promise(function (ok) { setTimeout(ok, 3000); })]).then(function () { return imgs; });
+  });
+}
+function imagemOrcamento(imgs) {
   var d = dadosOrcamento(), W = 720, LH = 58, n = d.itens.length;
+  imgs = imgs || {}; var comFoto = Object.keys(imgs).length > 0, X0 = comFoto ? 104 : 48; /* com alguma foto, todas as linhas ganham o quadro de 44 px para alinhar */
   var extras = (S.entrega === 'delivery' ? 2 : 0) + (d.eco > 0.009 ? 1 : 0) + 1 + (d.pag ? 1 : 0);
   var H = 170 + n * LH + 40 + extras * 32 + 70, c = document.createElement('canvas');
   c.width = W * 2; c.height = H * 2; var g = c.getContext('2d'); g.scale(2, 2);
@@ -798,8 +831,13 @@ function imagemOrcamento() {
   g.font = F(600, 16); g.fillText('Orçamento de ' + d.data, 48, 98);
   var y = 166; g.textBaseline = 'middle';
   d.itens.forEach(function (i) {
-    g.textAlign = 'left'; g.fillStyle = '#1e293b'; g.font = F(700, 16); g.fillText(corta(i.nome, W - 250), 48, y - 9);
-    g.font = F(600, 13.5); var x = 48;
+    if (comFoto) {
+      g.save(); caixa(48, y - 22, 44, 44, 9, '#f1f5f9'); var im = imgs[i.id];
+      if (im) { g.beginPath(); g.moveTo(57, y - 22); g.arcTo(92, y - 22, 92, y + 22, 9); g.arcTo(92, y + 22, 48, y + 22, 9); g.arcTo(48, y + 22, 48, y - 22, 9); g.arcTo(48, y - 22, 92, y - 22, 9); g.closePath(); g.clip(); g.fillStyle = '#ffffff'; g.fillRect(48, y - 22, 44, 44); g.drawImage(im, 50, y - 20, 40, 40); }
+      g.restore();
+    }
+    g.textAlign = 'left'; g.fillStyle = '#1e293b'; g.font = F(700, 16); g.fillText(corta(i.nome, W - 250 - (X0 - 48)), X0, y - 9);
+    g.font = F(600, 13.5); var x = X0;
     g.fillStyle = '#64748b'; var pre = i.qtd + ' x '; g.fillText(pre, x, y + 13); x += g.measureText(pre).width;
     if (i.de) { g.fillStyle = '#94a3b8'; x += risca(brl(i.de), x, y + 13) + 6; }
     g.fillStyle = i.de ? '#00824e' : '#64748b'; g.font = F(i.de ? 800 : 600, 13.5); g.fillText(brl(i.un) + (i.de ? '  oferta' : ''), x, y + 13);
@@ -823,8 +861,8 @@ function abreOrcamento() {
     '<label class="chk" style="margin-top:10px"><input type="checkbox" id="envImgOrc" checked> Enviar também como imagem</label>');
   disparo(function (txt) {
     if (!$('#envImgOrc').checked) return { texto: txt };
-    return (document.fonts ? document.fonts.ready : Promise.resolve()).then(function () {
-      var img = { b64: imagemOrcamento(), nome: 'orcamento.png', mime: 'image/png' };
+    return Promise.all([document.fonts ? document.fonts.ready : Promise.resolve(), fotosOrcamento()]).then(function (r) {
+      var img = { b64: imagemOrcamento(r[1]), nome: 'orcamento.png', mime: 'image/png' };
       /* legenda de mídia perde as quebras de linha no WhatsApp: a imagem vai com legenda de uma linha e o texto formatado segue em mensagem própria */
       return { legenda: '🧾 Orçamento ' + CLIENTE_NOME, imagem: img, texto: txt };
     });
