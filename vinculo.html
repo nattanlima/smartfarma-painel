@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Vínculo atendente x vendedor · Smart Farma</title>
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{--pri:#00ba70;--pri-h:#00824e;--pri-s:#e6f8f0;--bg:#fafafa;--borda:rgba(0,0,0,.07);--tit:#1e293b;--sub:#64748b;--mut:#94a3b8;--red:#dc2626}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:#334155;font:14px/1.45 Nunito,system-ui,"Segoe UI",sans-serif}
+main{max-width:860px;margin:0 auto;padding:24px 16px}
+h1{margin:0;color:var(--tit);font-size:20px;font-weight:800}
+.sub{color:var(--sub);margin:4px 0 18px}
+.card{background:#fff;border:1px solid var(--borda);border-radius:16px;box-shadow:0 6px 24px rgba(0,0,0,.05);padding:6px 16px}
+.lin{display:grid;grid-template-columns:44px 1fr minmax(220px,320px) 90px;gap:12px;align-items:center;padding:12px 0;border-top:1px solid var(--borda)}
+.lin:first-child{border-top:0}
+.av{width:40px;height:40px;border-radius:50%;background:var(--pri-s);color:var(--pri-h);display:grid;place-items:center;font-weight:800}
+.nm b{display:block;color:var(--tit);font-weight:800}
+.nm span{color:var(--mut);font-size:12.5px}
+select{width:100%;border:1px solid #e2e8f0;border-radius:10px;padding:8px 10px;font:inherit;background:#fff;outline:0}
+select:focus{border-color:var(--pri);box-shadow:0 0 0 3px rgba(0,186,112,.15)}
+.st{font-size:12.5px;font-weight:700;color:var(--mut);text-align:right}
+.st.ok{color:var(--pri-h)}.st.er{color:var(--red)}
+.aviso{margin-top:16px;color:var(--sub);font-size:13px;background:#fff;border:1px dashed #cbd5e1;border-radius:12px;padding:10px 12px}
+.vaz{padding:28px;text-align:center;color:var(--sub)}
+.topo{display:flex;gap:12px;align-items:flex-end;justify-content:space-between;flex-wrap:wrap}
+.loja{min-width:180px}.loja label{display:block;font-size:12.5px;color:var(--mut);font-weight:700;margin-bottom:4px}
+@media (max-width:640px){.lin{grid-template-columns:40px 1fr}.lin select,.lin .st{grid-column:1/-1;text-align:left}}
+</style>
+</head>
+<body>
+<main>
+  <div class="topo"><h1>Atendente do Prisme x vendedor do Trier</h1><div class="loja" id="cx-loja" hidden><label for="loja">Loja</label><select id="loja"></select></div></div>
+  <p class="sub">O pedido criado pelo painel sai no Trier com o vendedor vinculado a quem está atendendo. A mudança vale no próximo pedido.</p>
+  <div class="card" id="lista"><div class="vaz">Carregando...</div></div>
+  <p class="aviso">Atendente sem vendedor vinculado não consegue criar pedido pelo painel: o painel avisa e pede o vínculo.</p>
+</main>
+<script>
+(function () {
+  'use strict';
+  var API = 'https://prismen8n.prismeapp.com.br/webhook/smartfarma-painel-admin';
+  var LOJAS = { 3: 'Filial 3' };
+  var LOJA = Number((location.search.match(/[?&]loja=(\d+)/) || [])[1]) || 3;
+  var KA = (location.hash.match(/ka=([A-Za-z0-9]+)/) || [])[1] || '';
+  var D = { usuarios: [], vendedores: [], vinculos: [] };
+  function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function cap(s) { return String(s || '').toLowerCase().replace(/(^|\s)\S/g, function (c) { return c.toUpperCase(); }); }
+  function ini(n) { var p = String(n || '?').trim().split(/\s+/); return ((p[0] || '?')[0] + (p.length > 1 ? p[p.length - 1][0] : '')).toUpperCase(); }
+  function api(b) {
+    return fetch(API, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(Object.assign({ ka: KA, loja: LOJA }, b)) })
+      .then(function (r) { return r.json(); }).catch(function () { return { ok: false, erro: 'sem conexão' }; });
+  }
+  var lista = document.getElementById('lista');
+  if (!KA) { lista.innerHTML = '<div class="vaz">Falta a chave de administrador no endereço desta página.</div>'; return; }
+  function desenha() {
+    if (!D.usuarios.length) { lista.innerHTML = '<div class="vaz">Nenhum atendente ativo no Prisme.</div>'; return; }
+    var opts = D.vendedores.map(function (v) { return '<option value="' + v.id + '">' + esc(cap(v.nome)) + ' (cód ' + v.id + (v.loja ? ', loja ' + esc(v.loja) : '') + ')</option>'; }).join('');
+    lista.innerHTML = D.usuarios.map(function (u) {
+      var vi = D.vinculos.filter(function (x) { return String(x.user_id) === String(u.id) && Number(x.loja || LOJA) === LOJA; })[0];
+      var cod = vi && vi.ativo ? vi.codigo_vendedor : 0;
+      return '<div class="lin" data-u="' + esc(u.id) + '"><div class="av">' + esc(ini(u.nome)) + '</div><div class="nm"><b>' + esc(cap(u.nome)) + '</b><span>usuário ' + esc(u.id) + ' no Prisme</span></div>' +
+        '<select data-sel="' + esc(u.id) + '"><option value="0">Sem vendedor</option>' + (cod && !D.vendedores.some(function (v) { return String(v.id) === String(cod); }) ? '<option value="' + esc(cod) + '">Cód ' + esc(cod) + ' no Trier (fora da lista de vendedores ativos)</option>' : '') + opts + '</select><div class="st' + (cod ? ' ok' : '') + '" data-st="' + esc(u.id) + '">' + (cod ? 'vinculado' : 'sem vínculo') + '</div></div>';
+    }).join('');
+    D.usuarios.forEach(function (u) {
+      var vi = D.vinculos.filter(function (x) { return String(x.user_id) === String(u.id) && Number(x.loja || LOJA) === LOJA; })[0];
+      var s = lista.querySelector('[data-sel="' + u.id + '"]'); s.value = String(vi && vi.ativo ? vi.codigo_vendedor : 0);
+      s.onchange = function () {
+        var st = lista.querySelector('[data-st="' + u.id + '"]'); st.className = 'st'; st.textContent = 'salvando...';
+        api({ acao: 'vincular', user_id: u.id, nome: u.nome, codigo_vendedor: Number(s.value), quem: 'pagina de vinculo' }).then(function (j) {
+          if (j.ok) { st.className = 'st' + (Number(s.value) ? ' ok' : ''); st.textContent = Number(s.value) ? 'vinculado' : 'sem vínculo'; }
+          else { st.className = 'st er'; st.textContent = j.erro === 'vendedor' ? 'vendedor inválido' : 'não salvou'; }
+        });
+      };
+    });
+  }
+  api({ acao: 'dados' }).then(function (j) {
+    if (!j.ok) { lista.innerHTML = '<div class="vaz">' + (j.erro === 'chave' ? 'Chave de administrador inválida.' : 'Não consegui carregar: ' + esc(j.erro)) + '</div>'; return; }
+    D = j; desenha();
+  });
+  (function () {
+    var ids = Object.keys(LOJAS), sel = document.getElementById('loja');
+    sel.innerHTML = ids.map(function (i) { return '<option value="' + i + '">' + esc(LOJAS[i]) + '</option>'; }).join('');
+    sel.value = String(LOJA);
+    document.getElementById('cx-loja').hidden = ids.length < 2;
+    sel.onchange = function () { location.search = '?loja=' + sel.value; };
+  })();
+})();
+</script>
+</body>
+</html>
