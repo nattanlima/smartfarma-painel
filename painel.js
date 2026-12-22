@@ -512,9 +512,9 @@ function detalhe(id) {
       '<p class="rot" style="margin-top:16px">Preço e estoque por loja</p><table class="tb tp"><tr><th>Loja</th><th class="es">Estoque</th><th>Preço</th><th></th></tr>' + lojas + '</table>' +
       htmlValidade(p) +
       '<p class="rot" style="margin-top:16px">Custos e margem (loja ' + LOJAS[S.loja] + ')</p><div class="grade">' +
-      g('Custo líquido', brl(p.custo)) + g('Custo de compra', brl(p.custo_compra)) + g('Custo médio', brl(p.custo_medio)) + g('Lucro bruto', p.lucro_bruto == null ? '-' : num(p.lucro_bruto, 1) + '%') + g('Markup', p.markup == null ? '-' : num(p.markup, 1) + '%') +
+      g('Custo líquido', brl(p.custo)) + g('Custo médio', brl(p.custo_medio)) + g('Lucro bruto', p.lucro_bruto == null ? '-' : num(p.lucro_bruto, 1) + '%') + g('Markup', p.markup == null ? '-' : num(p.markup, 1) + '%') +
       (p.atacado > 0 ? g('Atacado', brl(p.atacado) + (p.atacado_min ? ' a partir de ' + num(p.atacado_min) : '')) : '') + '</div>' +
-      '<p class="rot" style="margin-top:16px">Giro</p><div class="grade">' + g('Última venda', dt(p.ultima_venda)) + g('Dias sem venda', p.dias_sem_venda == null ? 'sem registro' : num(p.dias_sem_venda)) + g('Última compra', dt(p.ultima_compra)) + '</div>' +
+      '<p class="rot" style="margin-top:16px">Giro</p><div class="grade">' + (p.ultima_venda ? g('Última venda', dt(p.ultima_venda)) : '') + (p.dias_sem_venda != null ? g('Dias sem venda', num(p.dias_sem_venda)) : '') + g('Última entrada no estoque', dt(p.ultima_compra)) + '</div>' + /* o Trier não informa a última venda do produto: o campo some em vez de mostrar 'sem registro' */
       '<div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap">' + (p.substancias && p.substancias.length ? '<button class="bt sec" data-simd="1">Ver similares (mesma substância e dose)</button>' : '') + '<button class="bt sec" id="detEnv">' + SVG.send + ' Enviar ao cliente</button></div>' +
       (p.descricao ? '<p class="rot" style="margin-top:16px">Descrição</p><div style="color:var(--sub);font-size:13px;white-space:pre-line">' + esc(String(p.descricao).slice(0, 1200)) + '</div>' : '');
     abreModal(h);
@@ -637,6 +637,8 @@ function garanteContexto(auto) {
 }
 function contextoLocal() { /* abertura: cliente que já veio nesta sessão (30 min) aparece sem chamar o n8n */
   var c = CTX.ticketId && CACHE.get('ctx:' + CTX.ticketId, TTL.contexto); if (!c) return;
+  var achou = c.d.j && (c.d.j.cliente || (c.d.j.candidatos || []).length);
+  if (!achou && Date.now() - c.em > 2 * 60e3) { CACHE.del('ctx:' + CTX.ticketId); return; } /* 'não achou' vale só 2 min: um pedido em outro ticket pode ter ligado este WhatsApp ao cadastro */
   if (c.d.cpfBuscado) S.cpfBuscado = c.d.cpfBuscado; usaContexto(c.d.j);
 }
 function titulo() {
