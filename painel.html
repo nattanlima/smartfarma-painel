@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
 <style>
-:root{--pri:#00ba70;--pri-h:#00824e;--pri-s:#e6f8f0;--bg:#fafafa;--card:#fff;--borda:rgba(0,0,0,.07);--tit:#1e293b;--txt:#334155;--sub:#64748b;--mut:#94a3b8;--red:#dc2626;--red-s:#fdecec;--ora:#b45309;--ora-s:#fef3e2;--pur:#6d28d9;--pur-s:#f1ecfd;--blu:#1d4ed8;--blu-s:#e8effd;--sh:0 6px 24px rgba(0,0,0,.05);--r:16px;--rb:10px;--soft:#f1f5f9;--soft2:var(--soft2);--soft3:#e9eef4;--line:var(--line);--line2:var(--line2);--campo:#fff;--rotulo:rgba(30,41,59,.54);--toast-bg:#1e293b;--toast-txt:#fff;--overlay:rgba(15,23,42,.35);color-scheme:light}
+:root{--pri:#00ba70;--pri-h:#00824e;--pri-s:#e6f8f0;--bg:#fafafa;--card:#fff;--borda:rgba(0,0,0,.07);--tit:#1e293b;--txt:#334155;--sub:#64748b;--mut:#94a3b8;--red:#dc2626;--red-s:#fdecec;--ora:#b45309;--ora-s:#fef3e2;--pur:#6d28d9;--pur-s:#f1ecfd;--blu:#1d4ed8;--blu-s:#e8effd;--sh:0 6px 24px rgba(0,0,0,.05);--r:16px;--rb:10px;--soft:#f1f5f9;--soft2:#f8fafc;--soft3:#e9eef4;--line:#dfe5ec;--line2:#cbd5e1;--campo:#f5f7fa;--rotulo:rgba(30,41,59,.54);--toast-bg:#1e293b;--toast-txt:#fff;--overlay:rgba(15,23,42,.35);color-scheme:light}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--txt);font:14px/1.4 Nunito,system-ui,-apple-system,"Segoe UI",sans-serif}
 button,input,select,textarea{font:inherit;color:inherit}
@@ -142,7 +142,9 @@ body.estreito .prod .ac{grid-area:ac;align-self:center}
 .lin b{color:var(--tit)}
 .tot{display:flex;justify-content:space-between;align-items:baseline;font-weight:800;color:var(--tit);font-size:18px;padding-top:8px;margin-top:6px;border-top:1px solid var(--borda)}
 select.sl,input.in,textarea.in{width:100%;border:1px solid var(--line);border-radius:var(--rb);padding:8px 10px;background:var(--campo);outline:0}
-select.sl:focus,input.in:focus,textarea.in:focus{border-color:var(--pri);box-shadow:0 0 0 3px rgba(0,186,112,.15)}
+select.sl:focus,input.in:focus,textarea.in:focus{border-color:var(--pri);box-shadow:0 0 0 3px rgba(0,186,112,.15);background:var(--card)}
+select.sl:hover,input.in:hover,textarea.in:hover{border-color:var(--line2)}
+.campo:focus-within{background:var(--card)}
 textarea.in{resize:vertical;min-height:60px}
 .pe{padding:12px;border-top:1px solid var(--borda);background:var(--card);display:grid;gap:8px;flex:none}
 .aviso{font-size:12px;color:var(--sub);background:var(--soft2);border:1px dashed var(--line2);border-radius:var(--rb);padding:8px 10px}
@@ -305,6 +307,6 @@ html.troca-tema body,html.troca-tema .card,html.troca-tema #topo,html.troca-tema
 <div id="canto" title="Arraste para redimensionar"></div>
 <script src="painel-entregas.js?v=19"></script>
 <script src="painel-endereco.js?v=16"></script>
-<script src="painel.js?v=25"></script>
+<script src="painel.js?v=26"></script>
 </body>
 </html>
