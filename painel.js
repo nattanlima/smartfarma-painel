@@ -49,7 +49,8 @@ function tagValidade(dias, data, curto) { /* só aparece perto do vencimento ou 
 }
 function dt(s) { if (!s) return '-'; var p = String(s).slice(0, 10).split('-'); return p.length === 3 ? p[2] + '/' + p[1] + '/' + p[0] : s; }
 function fone(t) { t = String(t || '').replace(/\D/g, ''); if (t.length === 11) return '(' + t.slice(0, 2) + ') ' + t.slice(2, 7) + '-' + t.slice(7); if (t.length === 10) return '(' + t.slice(0, 2) + ') ' + t.slice(2, 6) + '-' + t.slice(6); return t; }
-function cpfF(t) { t = String(t || '').replace(/\D/g, ''); return t.length === 11 ? t.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4') : t; }
+function cpfF(t) { t = String(t || '').replace(/\D/g, ''); return t.length === 11 ? t.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4') : (t.length === 14 ? t.replace(/(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})/, '$1.$2.$3/$4-$5') : t); }
+function docRot(t) { return String(t || '').replace(/\D/g, '').length === 14 ? 'CNPJ' : 'CPF'; }
 function ini(n) { var p = String(n || '?').trim().split(/\s+/); return ((p[0] || '?')[0] + (p.length > 1 ? p[p.length - 1][0] : '')).toUpperCase(); }
 function cap(s) { return String(s || '').toLowerCase().replace(/(^|\s)\S/g, function (c) { return c.toUpperCase(); }); }
 var SVG = {
@@ -73,6 +74,7 @@ function lsSet(k, v) { if (!store) return; try { store.setItem(k, JSON.stringify
 var FOTOS = true; /* fotos da biblioteca por EAN (Supabase, ação fotos do 11, sem Trier). Miniaturas e 'sem foto' ficam na sessão (FOTO_TTL): voltar à busca ou ao ticket não pede de novo */
 var FOTO_TTL = 12 * 3600e3, FOTO_MAX = 150;
 var LER_CARRINHO_NA_ABERTURA = true; /* true: 1 leitura da Data Table (0 Trier) na 1a abertura do ticket nesta aba. false: zero webhook ao abrir, o carrinho salvo só aparece na 1a alteração */
+var RECONFERE = 60000; /* ms longe do ticket a partir dos quais a volta confere o carrinho salvo (voltas rápidas: 0 chamadas) */
 var DWELL = 600; /* ms parado na conversa antes de ler o carrinho: quem só passa pelo ticket não dispara nada */
 var TTL = { carrinho: 12 * 3600e3, contexto: 30 * 60e3, buscaFresca: 90e3, buscaVolta: 10 * 60e3, detalhe: 60e3 };
 var MAX = { c: 40, t: 40, ctx: 20, b: 12, det: 20 };
@@ -325,6 +327,9 @@ function abreCarrinho() {
   if (f) { /* volta para a conversa: carrinho e rascunho aparecem na hora, sem webhook */
     aplicaCarrinho(f.d); S.srvEm = f.d.srv || ''; S.srvSig = f.d.sig || ''; aplicaRascunho(f.d.r); S.salvo = f.d.sujo ? '' : 'salvo'; desenhaPedido();
     if (f.d.sujo) setTimeout(function () { S.intencao = true; enviaCarrinho(false); }, DWELL); /* alteração que não chegou ao servidor: grava, com conferência */
+    else if (Date.now() - (f.em || 0) > RECONFERE) setTimeout(function () { /* voltou depois de 1 min: 1 leitura para ver se outra pessoa mexeu neste carrinho */
+      var t0 = Date.now(); confereServidor().then(function (r) { if (r === false && S.conflito >= t0) toast('Carrinho atualizado: este ticket foi alterado em outro lugar.', 5000); });
+    }, DWELL);
     return;
   }
   if (!LER_CARRINHO_NA_ABERTURA) return;
@@ -580,7 +585,7 @@ function desenhaPedido() {
   reprecifica(); fotosCarrinho();
   var c = S.ctx && S.ctx.cliente, t = totais(), ends = (S.ctx && S.ctx.enderecos) || [];
   var cli = '<div class="card"><div class="pcli"><div class="av">' + (c ? esc(ini(c.nome)) : SVG.user) + '</div><div style="min-width:0"><b>' + esc(c ? cap(c.nome) : (P.contactName || 'Cliente')) + '</b><span>' +
-    (c ? 'Cód ERP ' + c.id + (c.cpf ? ' · CPF ' + esc(cpfF(c.cpf)) : '') : (S.ctx ? 'Sem cadastro no ERP' : (ctxP ? 'Carregando cliente...' : 'Cadastro do ERP vem ao iniciar o pedido'))) + '</span></div><button class="lnk" style="margin-left:auto;font-size:12.5px" id="vCli">ver</button></div></div>';
+    (c ? 'Cód ERP ' + c.id + (c.cpf ? ' · ' + docRot(c.cpf) + ' ' + esc(cpfF(c.cpf)) : '') : (S.ctx ? 'Sem cadastro no ERP' : (ctxP ? 'Carregando cliente...' : 'Cadastro do ERP vem ao iniciar o pedido'))) + '</span></div><button class="lnk" style="margin-left:auto;font-size:12.5px" id="vCli">ver</button></div></div>';
   var its = S.cart.length ? S.cart.map(function (i, k) {
     var avisos = []; if (i.receita) avisos.push('retém receita'); if (i.loja !== S.loja) avisos.push('loja ' + LOJAS[i.loja]);
     var pr = promoDe(i.id, i.de > 0 ? i.de : i.preco), f = FORMA_PAG[S.pag.id], dica = [];
@@ -676,7 +681,7 @@ function desenhaCliente() {
   if (c) {
     var e = c.endereco || {};
     h += '<div class="card"><div class="pcli"><div class="av" style="width:48px;height:48px;font-size:17px">' + esc(ini(c.nome)) + '</div><div><b style="font-size:16px">' + esc(cap(c.nome)) + '</b><span>Cód ERP ' + c.id + '</span></div></div><div class="dados">' +
-      d('CPF', c.cpf ? cpfF(c.cpf) : 'Não informado') + d('Telefones', (c.telefones || []).map(fone).join(', ') || '-') + d('E-mail', c.email || '-') + d('Nascimento', dt(c.nascimento)) +
+      d(c.cpf ? docRot(c.cpf) : 'CPF', c.cpf ? cpfF(c.cpf) : 'Não informado') + d('Telefones', (c.telefones || []).map(fone).join(', ') || '-') + d('E-mail', c.email || '-') + d('Nascimento', dt(c.nascimento)) +
       d('Endereço do cadastro', cap([e.rua, e.numero, e.compl].filter(Boolean).join(', ')) + (e.bairro ? ' · ' + cap(e.bairro) : '') + (e.cidade ? ' · ' + cap(e.cidade) + '/' + (e.uf || '') : '')) + '</div></div>';
     var ind = j.indicadores || {};
     h += '<div class="card"><p class="rot">Últimos 12 meses</p><div class="ind"><div><b>' + num(ind.compras_12m) + '</b><small>compras</small></div><div><b>' + brl(ind.ticket_medio) + '</b><small>ticket médio</small></div><div><b>' + dt(ind.ultima_compra) + '</b><small>última compra</small></div></div></div>';
@@ -686,7 +691,7 @@ function desenhaCliente() {
     }).join('') : '<div class="l">Nenhum endereço de entrega salvo.</div>') + '</div></div>';
   } else if ((j.candidatos || []).length) {
     h += '<div class="card"><p class="rot">Mais de um cliente com este telefone</p><div class="lst">' + j.candidatos.map(function (x) {
-      return '<div><div><div class="n">' + esc(cap(x.nome)) + '</div><div class="l">Cód ' + x.id + (x.cpf ? ' · CPF ' + esc(cpfF(x.cpf)) : '') + '</div></div><button class="bt sec pq" data-cid="' + x.id + '">Usar este</button></div>';
+      return '<div><div><div class="n">' + esc(cap(x.nome)) + '</div><div class="l">Cód ' + x.id + (x.cpf ? ' · ' + docRot(x.cpf) + ' ' + esc(cpfF(x.cpf)) : '') + '</div></div><button class="bt sec pq" data-cid="' + x.id + '">Usar este</button></div>';
     }).join('') + '</div></div>' + buscaCli();
   } else {
     h += '<div class="card"><div class="vaz" style="padding:12px">' + SVG.user + (j.telefone_compartilhado ? 'Este telefone está em muitos cadastros do ERP (telefone da loja ou genérico). Procure o cliente pelo CPF ou pelo código.' : 'Cliente não encontrado no ERP pelo telefone' + (CTX.contactCPFCNPJ ? ' nem pelo CPF' : '') + '. Procure pelo CPF ou pelo código. O pedido no ERP só entra com CPF ou CNPJ.') + '</div></div>' + buscaCli();
@@ -860,8 +865,13 @@ function imagemOrcamento(imgs) {
   g.fillStyle = '#94a3b8'; g.font = F(600, 13); g.fillText('Valores de hoje, sujeitos ao estoque.', 48, H - 50);
   return c.toDataURL('image/png').split(',')[1];
 }
-function abreOrcamento() {
+function abreOrcamento(conferido) {
   if (!S.cart.length || !podeEnviar()) return;
+  if (CTX.ticketId && !S.confirmado && !conferido) { /* o orçamento vai para o cliente: antes confere se o carrinho da tela é o salvo */
+    var t0 = Date.now(); toast('Conferindo o carrinho salvo...', 1500);
+    confereServidor().then(function (r) { if (r === false && S.conflito >= t0) return toast('O carrinho deste ticket mudou em outro lugar. Mostrei a versão salva: confira antes de enviar o orçamento.', 7000); abreOrcamento(true); });
+    return;
+  }
   if (!S.ctx && S.entrega === 'delivery' && S.end && S.end !== 'manual') { toast('Carregando o endereço do cliente...'); garanteContexto().then(function () { if (S.ctx) abreOrcamento(); }); return; } /* [perf] cliente sob demanda */
   modalEnvio('Enviar orçamento ao cliente', 'Confira o texto. Ele sai no WhatsApp como mensagem sua.', textoOrcamento(),
     '<label class="chk" style="margin-top:10px"><input type="checkbox" id="envImgOrc" checked> Enviar também como imagem</label>');
@@ -874,7 +884,7 @@ function abreOrcamento() {
     });
   }, function () { return { tipo: 'envio_orcamento', ref: String(S.cart.length), valor: totais().tot }; });
 }
-$('#btnOrc').addEventListener('click', abreOrcamento);
+$('#btnOrc').addEventListener('click', function () { abreOrcamento(); });
 
 /* ---------- pagamento e pedido (fase 4) ---------- */
 var API_PED = 'https://prismen8n.prismeapp.com.br/webhook/smartfarma-painel-pedido';
