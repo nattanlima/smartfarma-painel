@@ -465,7 +465,7 @@ function desenhaCliente() {
       return '<div><div><div class="n">' + esc(cap(x.nome)) + '</div><div class="l">Cód ' + x.id + (x.cpf ? ' · CPF ' + esc(cpfF(x.cpf)) : '') + '</div></div><button class="bt sec pq" data-cid="' + x.id + '">Usar este</button></div>';
     }).join('') + '</div></div>' + buscaCli();
   } else {
-    h += '<div class="card"><div class="vaz" style="padding:12px">' + SVG.user + (j.telefone_compartilhado ? 'Este telefone está em muitos cadastros do ERP (telefone da loja ou genérico). Procure o cliente pelo CPF ou pelo código.' : 'Cliente não encontrado no ERP pelo telefone' + (CTX.contactCPFCNPJ ? ' nem pelo CPF' : '') + '. O ERP cria o cadastro sozinho quando o primeiro pedido entra.') + '</div></div>' + buscaCli();
+    h += '<div class="card"><div class="vaz" style="padding:12px">' + SVG.user + (j.telefone_compartilhado ? 'Este telefone está em muitos cadastros do ERP (telefone da loja ou genérico). Procure o cliente pelo CPF ou pelo código.' : 'Cliente não encontrado no ERP pelo telefone' + (CTX.contactCPFCNPJ ? ' nem pelo CPF' : '') + '. Procure pelo CPF ou pelo código. O pedido no ERP só entra com CPF ou CNPJ.') + '</div></div>' + buscaCli();
   }
   $('#cliCorpo').innerHTML = h;
   $$('[data-cid]').forEach(function (b) { b.onclick = function () { contexto({ cliente_id: Number(b.dataset.cid) }); }; });
