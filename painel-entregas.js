@@ -89,7 +89,14 @@
     '@media (max-width:759px){.en-cols{flex-direction:column;overflow:auto;padding:8px;gap:10px}.en-col{max-width:none;min-width:0;flex:none}.en-cb{overflow:visible}.en-barra{margin:8px 8px 0;padding:6px}.en-vis button{padding:0 9px;font-size:12.5px}}' +
     '@media (prefers-reduced-motion:reduce){.en-c,.en-sk,.en-ib.gira svg{animation:none}}';
 
-  var S = { loja: lsGet('smartfarma-ent-loja', 'todas'), origem: lsGet('smartfarma-ent-origem', 'todas'), q: '', dados: null, t: 0, carregando: false, erro: '', timer: null, mais: {} };
+  var S = { loja: lsGet('smartfarma-ent-loja', 'todas'), origem: lsGet('smartfarma-ent-origem', 'todas'), q: '', dados: null, t: 0, carregando: false, erro: '', timer: null, relogio: null, mais: {} };
+  /* [perf] a última leitura fica na sessão desta aba e vale para todos os tickets: o contador de atrasadas aparece sem chamar o n8n
+     e abrir a aba usa a leitura de menos de 1 minuto. sessionStorage: some quando a aba do Prisme fecha (tem nome e endereço de cliente). */
+  var CK_ENT = 'sf:ent', BADGE_MS = 5 * 60000;
+  var ss = null; try { ss = window.sessionStorage; ss.getItem('x'); } catch (e) { ss = null; }
+  function cacheLe() { if (!ss) return null; try { var v = JSON.parse(ss.getItem(CK_ENT) || 'null'); return v && v.em && v.j && v.j.ok ? v : null; } catch (e) { return null; } }
+  function cacheGrava(j) { if (!ss) return; try { ss.setItem(CK_ENT, JSON.stringify({ em: Date.now(), j: j })); } catch (e) {} }
+  function usaCache(c) { S.dados = c.j; S.t = c.em; S.erro = ''; if (c.j.prazos) PRAZO = c.j.prazos; }
 
   function monta() {
     var abas = $('#abas'), corpo = $('#corpo');
@@ -122,12 +129,19 @@
     });
     new MutationObserver(function () { visivel() ? inicia() : para(); }).observe(sec, { attributes: true, attributeFilter: ['class'] });
     document.addEventListener('visibilitychange', function () { if (document.hidden) para(); else if (visivel()) inicia(); });
-    setTimeout(function () { carrega(false, true); }, 4000); /* número de atrasadas na aba mesmo antes de abrir */
+    var c = cacheLe(); if (c && Date.now() - c.em < BADGE_MS) { usaCache(c); desenha(); } /* [perf] sem chamada ao abrir a conversa: contador vem da última leitura desta aba */
   }
 
   function visivel() { var s = $('#entregas'); return !!s && s.classList.contains('on') && !document.hidden; }
-  function inicia() { if (S.timer) return; carrega(false); S.timer = setInterval(function () { carrega(false); }, ATUALIZA_MS); }
-  function para() { if (S.timer) { clearInterval(S.timer); S.timer = null; } }
+  function inicia() {
+    if (S.timer) return;
+    var c = cacheLe(); if (c && c.em > S.t) { usaCache(c); desenha(); }
+    var falta = S.dados ? Math.max(0, ATUALIZA_MS - (Date.now() - S.t)) : 0; /* [perf] leitura de menos de 1 min: mostra e lê no tempo que falta */
+    if (!falta) carrega(false);
+    S.timer = setTimeout(function () { carrega(false); S.timer = setInterval(function () { carrega(false); }, ATUALIZA_MS); }, falta || ATUALIZA_MS);
+    if (!S.relogio) S.relogio = setInterval(function () { if (visivel() && S.dados) desenha(); }, 30000); /* relógio dos cartões entre leituras */
+  }
+  function para() { if (S.timer) { clearTimeout(S.timer); clearInterval(S.timer); S.timer = null; } if (S.relogio) { clearInterval(S.relogio); S.relogio = null; } }
 
   function carrega(manual, silencioso) {
     if (S.carregando) return; S.carregando = true;
@@ -140,7 +154,7 @@
       .then(function (j) {
         clearTimeout(to); S.carregando = false; if (at) at.classList.remove('gira');
         if (!j || !j.ok) { S.erro = (j && j.erro) || 'erro'; if (!silencioso) desenha(); return; }
-        S.erro = ''; S.dados = j; S.t = Date.now(); if (j.prazos) PRAZO = j.prazos;
+        S.erro = ''; S.dados = j; S.t = Date.now(); if (j.prazos) PRAZO = j.prazos; cacheGrava(j); /* [perf] */
         desenha();
       });
   }
@@ -236,5 +250,5 @@
   }
 
   if (!monta()) document.addEventListener('DOMContentLoaded', monta);
-  setInterval(function () { if (visivel() && S.dados) desenha(); }, 30000); /* relógio dos cartões entre leituras */
+  /* [perf] relógio dos cartões (30 s) agora liga e desliga com a aba, em inicia() e para() */
 })();

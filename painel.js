@@ -69,19 +69,66 @@ function toast(m, ms) { var t = $('#toast'); t.textContent = m; t.classList.add(
 var store = (function () { try { var k = '__t'; localStorage.setItem(k, '1'); localStorage.removeItem(k); return localStorage; } catch (e) { return null; } })();
 function lsGet(k, d) { if (!store) return d; try { var v = store.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } }
 function lsSet(k, v) { if (!store) return; try { store.setItem(k, JSON.stringify(v)); } catch (e) {} }
+/* ---------- [perf] memória da sessão: sobrevive à troca de ticket (o iframe recarrega) e some quando a aba do Prisme fecha ---------- */
+var FOTOS = false; /* Smart Farma sem fotos (o nó MONTA FOTOS do 11 devolve vazio): não chama o webhook à toa */
+var LER_CARRINHO_NA_ABERTURA = true; /* true: 1 leitura da Data Table (0 Trier) na 1a abertura do ticket nesta aba. false: zero webhook ao abrir, o carrinho salvo só aparece na 1a alteração */
+var DWELL = 600; /* ms parado na conversa antes de ler o carrinho: quem só passa pelo ticket não dispara nada */
+var TTL = { carrinho: 12 * 3600e3, contexto: 30 * 60e3, buscaFresca: 90e3, buscaVolta: 10 * 60e3, detalhe: 60e3 };
+var MAX = { c: 40, t: 40, ctx: 20, b: 12, det: 20 };
+var ss = (function () { try { var k = '__t'; sessionStorage.setItem(k, '1'); sessionStorage.removeItem(k); return sessionStorage; } catch (e) { return null; } })();
+var CACHE = (function () {
+  var mem = {}; /* reserva quando o sessionStorage está bloqueado ou cheio: vale só enquanto o iframe vive */
+  var idade = function (s) { var m = /^\{"em":(\d+)/.exec(s || ''); return m ? Number(m[1]) : 0; };
+  var le = function (k) { var s = null; if (ss) { try { s = ss.getItem('sf:' + k); } catch (e) {} } return s == null ? (mem[k] || null) : s; };
+  var chaves = function (pre) { var ks = []; if (!ss) return ks; try { for (var i = 0; i < ss.length; i++) { var k = ss.key(i); if (k && k.indexOf('sf:' + pre) === 0) ks.push([k, idade(ss.getItem(k))]); } } catch (e) {} return ks; };
+  var limpa = function (pre, max) { chaves(pre).sort(function (a, b) { return b[1] - a[1]; }).slice(max).forEach(function (x) { try { ss.removeItem(x[0]); } catch (e) {} }); };
+  return {
+    get: function (k, ttl) { var s = le(k), em = idade(s); if (!em || (ttl && Date.now() - em > ttl)) return null; try { var v = JSON.parse(s); return v && v.d !== undefined ? v : null; } catch (e) { return null; } },
+    set: function (k, d, max) {
+      var s = JSON.stringify({ em: Date.now(), d: d }); if (!ss) { mem[k] = s; return; }
+      var novo = false;
+      try { novo = ss.getItem('sf:' + k) == null; ss.setItem('sf:' + k, s); delete mem[k]; }
+      catch (e) { limpa('b:', 3); limpa('det:', 5); try { ss.setItem('sf:' + k, s); delete mem[k]; } catch (e2) { mem[k] = s; } } /* cota estourada: tira buscas e detalhes antigos e tenta de novo */
+      if (novo && max) limpa(k.slice(0, k.indexOf(':') + 1), max); /* LRU: só confere o tamanho quando entra chave nova */
+    },
+    del: function (k) { delete mem[k]; if (ss) try { ss.removeItem('sf:' + k); } catch (e) {} },
+    vence: function (pre, ttl) { var lim = Date.now() - ttl; chaves(pre).forEach(function (x) { if (x[1] < lim) try { ss.removeItem(x[0]); } catch (e) {} }); }
+  };
+})();
 /* tema: segue o claro/escuro da plataforma; o script do Prisme manda o tema no 'estado' e quando ele muda */
 function aplicaTema(t, anima) { t = (t === 'escuro' || t === 'dark') ? 'escuro' : 'claro'; var h = document.documentElement; lsSet('smartfarma-tema', t); if (h.getAttribute('data-tema') === t) return; if (anima) { h.classList.add('troca-tema'); setTimeout(function () { h.classList.remove('troca-tema'); }, 450); } h.setAttribute('data-tema', t); }
 aplicaTema(new URLSearchParams(location.search).get('tema') || lsGet('smartfarma-tema', 'claro'));
 
 /* ---------- chamada ao n8n ---------- */
+/* [perf] Ações que chegam ao Trier saem uma por vez deste painel (o Trier devolve 554 em paralelo), com prioridade para busca, detalhe e pedido.
+   Leitura igual já em andamento é reaproveitada e uma busca nova tira da fila a busca que ainda não saiu (a que já saiu não tem como parar no n8n). */
+var PRIO = { buscar: 0, similares: 0, detalhe: 0, pedido: 0, promos: 1, contexto: 2 };
+var LEITURA = { buscar: 1, similares: 1, detalhe: 1, promos: 1, contexto: 1, carrinho: 1 };
+var fila = [], filaOcupada = false, voando = {};
+function anda() {
+  if (filaOcupada || !fila.length) return;
+  var i = 0; fila.forEach(function (x, k) { if (x.prio < fila[i].prio) i = k; });
+  var x = fila.splice(i, 1)[0]; filaOcupada = true;
+  x.envia().then(function (j) { filaOcupada = false; x.ok(j); anda(); });
+}
 function api(acao, extra) {
-  var ctl = new AbortController(); var to = setTimeout(function () { ctl.abort(); }, 15000);
-  var url = (extra && extra.__url) || API, keep = !!(extra && extra.__keep); if (extra) { delete extra.__url; delete extra.__keep; }
-  var body = Object.assign({ k: P.k || '', acao: acao, loja: S.loja, ctx: CTX }, extra || {});
-  return fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: ctl.signal, keepalive: keep })
-    .then(function (r) { return r.json().catch(function () { return { ok: false, erro: 'resposta ' + r.status }; }); })
-    .catch(function (e) { return { ok: false, erro: e.name === 'AbortError' ? 'tempo esgotado' : 'sem conexão' }; })
-    .then(function (j) { clearTimeout(to); return j || { ok: false, erro: 'vazio' }; });
+  var url = (extra && extra.__url) || API, keep = !!(extra && extra.__keep), grupo = (extra && extra.__grupo) || ''; if (extra) { delete extra.__url; delete extra.__keep; delete extra.__grupo; }
+  var body = JSON.stringify(Object.assign({ k: P.k || '', acao: acao, loja: S.loja, ctx: CTX }, extra || {}));
+  var chave = LEITURA[acao] && !keep ? url + '|' + body : '';
+  if (chave && voando[chave]) return voando[chave];
+  var envia = function () {
+    var ctl = new AbortController(); var to = setTimeout(function () { ctl.abort(); }, 15000);
+    return fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: body, signal: ctl.signal, keepalive: keep })
+      .then(function (r) { return r.json().catch(function () { return { ok: false, erro: 'resposta ' + r.status }; }); })
+      .catch(function (e) { return { ok: false, erro: e.name === 'AbortError' ? 'tempo esgotado' : 'sem conexão' }; })
+      .then(function (j) { clearTimeout(to); return j || { ok: false, erro: 'vazio' }; });
+  };
+  var p = (keep || PRIO[acao] === undefined) ? envia() : new Promise(function (ok) {
+    if (grupo) fila = fila.filter(function (x) { if (x.grupo !== grupo) return true; x.ok({ ok: false, erro: 'substituida', substituida: true }); return false; });
+    fila.push({ prio: PRIO[acao], grupo: grupo, ok: ok, envia: envia }); anda();
+  });
+  if (chave) { voando[chave] = p; p.then(function () { delete voando[chave]; }); }
+  return p;
 }
 var ERROS = { chave: 'Painel sem a chave de acesso na URL do iFrame', termo: 'Digite pelo menos 2 letras', banco: 'O banco do ERP não respondeu', nao_encontrado: 'Produto não encontrado' };
 function msgErro(j) { return ERROS[j.erro] || ('Não deu certo: ' + (j.erro || 'erro')); }
@@ -126,22 +173,32 @@ function precoItem(i) {
 function reprecifica() {
   if (!S.promos || S.status === 'pedido') return; var mudou = false;
   S.cart.forEach(function (i) { if (!(i.de > 0)) i.de = i.preco; var v = precoItem(i); if (Math.abs(v - i.preco) > 0.004) { i.preco = v; mudou = true; } });
-  if (mudou) salvaCarrinho();
+  if (mudou) salvaCarrinho(true); /* [perf] automático: não gera webhook na abertura */
 }
-function carregaPromos() {
-  var usa = function (j) {
-    S.promos = j.promos; S.formas = j.formas || [];
-    S.itens.forEach(aplicaPromo); if (S.itens.length) { desenhaFiltros(); desenhaLista(); }
-    desenhaPedido();
-  };
-  /* cache de 10 minutos neste navegador: o painel abre muitas vezes por dia e as promoções mudam pouco */
-  var c = lsGet('smartfarma-promos', null), hoje = new Date().toISOString().slice(0, 10);
-  if (c && c.promos && c.em > Date.now() - 10 * 60 * 1000 && c.dia === hoje) return usa(c);
-  api('promos', { __url: API_PROMO }).then(function (j) {
-    if (!j.ok || !j.promos) return;
-    lsSet('smartfarma-promos', { em: Date.now(), dia: hoje, promos: j.promos, formas: j.formas || [] }); usa(j);
+/* [perf] promoções só quando servem para alguma coisa (busca, detalhe, carrinho), nunca por timer. Cache de 10 min neste navegador,
+   o mesmo para todos os tickets (localStorage, não tem dado de cliente); o workflow 18 guarda mais 10 min do lado do n8n. */
+var promosP = null;
+function promosFrescas() { var c = lsGet('smartfarma-promos', null), hoje = new Date().toISOString().slice(0, 10); return c && c.promos && c.em > Date.now() - 10 * 60 * 1000 && c.dia === hoje ? c : null; }
+function usaPromos(c) {
+  if (S.promosEm === c.em) return; S.promosEm = c.em;
+  S.promos = c.promos; S.formas = c.formas || [];
+  S.itens.forEach(aplicaPromo); if (S.itens.length) { desenhaFiltros(); desenhaLista(); }
+  desenhaPedido();
+}
+function ensurePromos() {
+  var c = promosFrescas(); if (c) { usaPromos(c); return Promise.resolve(true); }
+  if (promosP) return promosP;
+  if (S.promosFalhou && Date.now() - S.promosFalhou < 60e3) return Promise.resolve(false);
+  promosP = api('promos', { __url: API_PROMO }).then(function (j) {
+    promosP = null;
+    if (!j.ok || !j.promos) { S.promosFalhou = Date.now(); return false; }
+    var v = { em: Date.now(), dia: new Date().toISOString().slice(0, 10), promos: j.promos, formas: j.formas || [] };
+    lsSet('smartfarma-promos', v); usaPromos(v); return true;
   });
+  return promosP;
 }
+function promosLocais() { var c = promosFrescas(); if (c) usaPromos(c); } /* abertura: só o que já está no navegador */
+var carregaPromos = ensurePromos;
 function fimOferta(d) { var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(d || ''); return m ? m[3] + '/' + m[2] : ''; }
 
 /* ---------- estado ---------- */
@@ -156,40 +213,127 @@ var CK = 'smartfarma-carrinho-' + (CTX.ticketId || 'avulso');
   if (!store) return; var lim = Date.now() - 7 * 864e5; var ks = [];
   for (var i = 0; i < store.length; i++) { var k = store.key(i); if (k && k.indexOf('smartfarma-carrinho-') === 0) ks.push(k); }
   ks.forEach(function (k) { var v = lsGet(k, null); if (!v || !v.em || v.em < lim) store.removeItem(k); });
+  var vs = [], limV = Date.now() - 864e5; for (var j = 0; j < store.length; j++) { var kv = store.key(j); if (kv && kv.indexOf('smartfarma-ver-') === 0) vs.push(kv); }
+  vs.forEach(function (k) { var v = lsGet(k, null); if (!v || !v.t || v.t < limV) store.removeItem(k); }); /* [perf] aviso de versão entre abas: some em 1 dia */
 })();
+/* [perf] tira da sessão o que já venceu (busca, detalhe, cliente, carrinho, tela) */
+CACHE.vence('b:', TTL.buscaVolta); CACHE.vence('det:', TTL.detalhe); CACHE.vence('ctx:', TTL.contexto); CACHE.vence('c:', TTL.carrinho); CACHE.vence('t:', TTL.carrinho);
 var legado = lsGet(CK, null);
 function aplicaCarrinho(c) {
   S.cart = (c.itens || []).map(function (i) { return { id: i.id, nome: i.nome, preco: Number(i.preco) || 0, de: Number(i.de) || 0, qtd: i.qtd || 1, loja: i.loja || LOJA_PADRAO, receita: !!i.receita }; });
   var e = c.entrega || {}; S.entrega = e.tipo === 'delivery' ? 'delivery' : 'loja'; S.end = e.end || ''; S.taxa = Number(e.taxa) || 0; S.taxaEd = !!e.editada; if (e.manual && typeof e.manual === 'object') S.endManual = e.manual; if (S.entrega === 'delivery' && !S.taxaEd && !S.taxa) S.taxa = TAXA_FLOW; S.obs = c.obs || '';
-  S.status = c.status || 'aberto'; S.pedidoRef = c.pedido_ref || '';
+  S.status = c.status || 'aberto'; S.pedidoRef = c.pedido_ref || ''; if (c.pedido_ref) S.refVista = c.pedido_ref; S.cliErp = Number(c.cliente_erp) || 0; /* [perf] */
   if (c.pagamento && S.pag.id !== String(c.pagamento)) S.pag = { id: String(c.pagamento), troco: '', conferido: false };
 }
 function legadoCarrinho() { return legado && Array.isArray(legado.cart) && legado.cart.length ? { itens: legado.cart, entrega: { tipo: legado.entrega, end: legado.end, taxa: legado.taxa }, obs: legado.obs } : null; }
 if (!CTX.ticketId && legadoCarrinho()) aplicaCarrinho(legadoCarrinho());
-var tSalva, nSalva = 0;
-function salvaCarrinho() {
+/* ---------- [perf] carrinho: foto local por ticket na sessão + servidor (Data Table) como fonte da verdade ----------
+   Abrir a conversa mostra a foto local na hora, sem webhook. Antes da 1a gravação desta abertura o painel confere o servidor:
+   se outro atendente, outra aba ou outro computador mudou o carrinho, mostra a versão salva em vez de gravar por cima. */
+var tSalva = null, envioP = null, deNovo = false, confP = null, leP = null;
+var ABA_ID = Math.random().toString(36).slice(2);
+function tms(x) { var n = Date.parse(x || ''); return isFinite(n) ? n : String(x || ''); } /* 'Z' do painel e '-03:00' do workflow 14 comparam igual */
+function assinatura(c) { var e = c.entrega || {}; return JSON.stringify([(c.itens || []).map(function (i) { return [Number(i.id), Number(i.qtd) || 1, Math.round((Number(i.preco) || 0) * 100)]; }), e.tipo === 'delivery' ? [String(e.end || ''), Math.round((Number(e.taxa) || 0) * 100)] : 'loja', String(c.obs || '').trim(), String(c.pagamento || '')]); }
+function fotoCarrinho() {
+  return { srv: S.srvEm || '', sig: S.srvSig || '', sujo: !!(tSalva || envioP || S.pendente || S.salvo === 'erro'), status: S.status, pedido_ref: S.pedidoRef, cliente_erp: S.cliErp || 0,
+    itens: S.cart, entrega: { tipo: S.entrega, end: S.end, taxa: S.taxa, editada: S.taxaEd, manual: S.endManual || null }, obs: S.obs, pagamento: S.pag.id,
+    r: { troco: S.pag.troco || '', conferido: !!S.pag.conferido, confTotal: S.pag.conferido ? totais().tot : 0, nota: S.nota, cpf: S.cpf || '', nomeNovo: S.nomeNovo || '' } };
+}
+function guardaLocal() { if (CTX.ticketId) CACHE.set('c:' + CTX.ticketId, fotoCarrinho(), MAX.c); }
+var tFoto; function agendaFoto() { clearTimeout(tFoto); tFoto = setTimeout(guardaLocal, 300); }
+function aplicaRascunho(r) { /* o que o servidor não guarda: troco, conferido, nota, CPF digitado e nome do cadastro novo */
+  if (!r) return;
+  S.nota = r.nota === 'consumidor' ? 'consumidor' : 'cliente'; S.cpf = String(r.cpf || ''); S.nomeNovo = r.nomeNovo || ''; S.pag.troco = r.troco || '';
+  S.pag.conferido = !!r.conferido && Math.abs((Number(r.confTotal) || 0) - totais().tot) < 0.005; /* "Pagamento conferido" só volta marcado se o total não mudou */
+}
+function avisaVersao() { if (CTX.ticketId) lsSet('smartfarma-ver-' + CTX.ticketId, { em: S.srvEm, aba: ABA_ID, t: Date.now() }); }
+window.addEventListener('storage', function (e) { /* outra aba do Prisme gravou este mesmo ticket: confere o servidor antes da próxima gravação */
+  if (!CTX.ticketId || e.key !== 'smartfarma-ver-' + CTX.ticketId || !e.newValue) return;
+  try { var v = JSON.parse(e.newValue); if (v && v.aba !== ABA_ID && tms(v.em) !== tms(S.srvEm)) S.confirmado = false; } catch (x) {}
+});
+function corpoCarrinho(keep) { return { __keep: keep, carrinho: { cliente_erp: (S.ctx && S.ctx.cliente && S.ctx.cliente.id) || S.cliErp || 0, itens: S.cart, entrega: { tipo: S.entrega, end: S.end, taxa: S.taxa, editada: S.taxaEd, manual: S.end === 'manual' ? (S.endManual || null) : null }, obs: S.obs, pagamento: S.pag.id } }; }
+function adotaServidor(c) { clearTimeout(tSalva); tSalva = null; S.pendente = false; deNovo = false; aplicaCarrinho(c); S.srvEm = String(c.atualizado_em || ''); S.srvSig = assinatura(c); S.salvo = 'salvo'; guardaLocal(); desenhaPedido(); }
+function leCarrinho() { if (!leP) leP = api('carrinho').then(function (j) { leP = null; return j; }); return leP; }
+/* lê o servidor uma vez por abertura. true: pode gravar. 'igual': o servidor já tem o que está na tela. false: não grava (mudou em outro lugar ou não respondeu) */
+function confereServidor() {
+  if (S.confirmado) return Promise.resolve(true);
+  if (confP) return confP;
+  confP = leCarrinho().then(function (j) {
+    confP = null;
+    if (!j.ok) { toast('Não consegui ler o carrinho salvo'); return false; }
+    S.confirmado = true;
+    var c = j.carrinho; if (!c) return S.cart.length || S.intencao ? true : 'igual';
+    var sc = assinatura(c);
+    if (sc === assinatura(fotoCarrinho())) { S.srvEm = String(c.atualizado_em || ''); S.srvSig = sc; if (c.pedido_ref) S.refVista = c.pedido_ref; return 'igual'; }
+    /* conhecido: mesma versão (data) ou mesmo conteúdo que este painel gravou por último, ou o pedido que este painel criou */
+    if (tms(c.atualizado_em) === tms(S.srvEm) || (S.srvSig && sc === S.srvSig) || (c.status === 'pedido' && !!c.pedido_ref && c.pedido_ref === S.refVista)) { S.srvEm = String(c.atualizado_em || ''); S.srvSig = sc; return true; }
+    var mexeu = S.intencao, sabia = !!(S.srvEm || S.srvSig);
+    S.conflito = Date.now(); adotaServidor(c);
+    if (mexeu) toast(sabia ? 'O carrinho deste ticket mudou em outro lugar. Mostrei a versão salva: confira e refaça a última alteração.' : 'Este ticket já tinha um carrinho salvo. Mostrei o carrinho salvo: confira e refaça a última alteração.', 7000);
+    return false;
+  });
+  return confP;
+}
+function salvaCarrinho(auto) {
   if (!CTX.ticketId) { lsSet(CK, { em: Date.now(), cart: S.cart, entrega: S.entrega, end: S.end, taxa: S.taxa, obs: S.obs }); return; }
+  if (S.status === 'pedido') { guardaLocal(); return; } /* carrinho que virou pedido não volta para 'aberto' por causa de uma observação */
+  if (!auto) S.intencao = true;
+  if (!S.intencao) { S.pendente = true; guardaLocal(); return; } /* reprecificação antes de o atendente mexer: vai junto na próxima gravação */
   S.salvo = 'salvando'; marcaSalvo(); clearTimeout(tSalva);
-  tSalva = setTimeout(function () { enviaCarrinho(false); }, 700);
+  tSalva = setTimeout(function () { enviaCarrinho(false); }, 1000);
+  guardaLocal();
 }
 function enviaCarrinho(keep) {
-    tSalva = null; var seq = ++nSalva;
-    api('salvar', { __keep: keep, carrinho: { cliente_erp: (S.ctx && S.ctx.cliente && S.ctx.cliente.id) || 0, itens: S.cart, entrega: { tipo: S.entrega, end: S.end, taxa: S.taxa, editada: S.taxaEd, manual: S.end === 'manual' ? (S.endManual || null) : null }, obs: S.obs, pagamento: S.pag.id } }).then(function (j) {
-      if (seq !== nSalva) return; S.salvo = j.ok ? 'salvo' : 'erro'; marcaSalvo(); if (!j.ok) toast('Não consegui salvar o carrinho. Tente de novo.');
+  clearTimeout(tSalva); tSalva = null;
+  if (keep) return api('salvar', corpoCarrinho(true));
+  if (envioP) { deNovo = true; return envioP; } /* uma gravação por vez: a próxima sai quando esta voltar, já com o estado mais novo */
+  S.pendente = false; deNovo = false;
+  envioP = confereServidor().then(function (pode) {
+    if (pode === 'igual') { S.salvo = 'salvo'; return; }
+    if (!pode) { if (S.salvo !== 'salvo') S.salvo = 'erro'; return; }
+    var corpo = corpoCarrinho(false);
+    return api('salvar', corpo).then(function (j) {
+      S.salvo = j.ok ? 'salvo' : 'erro';
+      if (j.ok) { S.srvSig = assinatura(corpo.carrinho); if (j.carrinho) S.srvEm = String(j.carrinho.atualizado_em || ''); avisaVersao(); }
+      if (!j.ok) toast('Não consegui salvar o carrinho. Tente de novo.');
     });
-}
-/* se o atendente fecha ou recarrega antes dos 700 ms, salva na hora */
-window.addEventListener('pagehide', function () { if (tSalva) { clearTimeout(tSalva); enviaCarrinho(true); } });
-function marcaSalvo() { var el = $('#salvo'); if (!el) return; el.textContent = { salvando: 'salvando...', salvo: 'salvo', erro: 'não salvou' }[S.salvo] || ''; el.style.color = S.salvo === 'erro' ? 'var(--red)' : 'var(--mut)'; }
-function carregaCarrinho() {
-  if (!CTX.ticketId) return;
-  api('carrinho').then(function (j) {
-    if (!j.ok) { toast('Não consegui ler o carrinho salvo'); return; }
-    if (j.carrinho) { aplicaCarrinho(j.carrinho); S.salvo = 'salvo'; }
-    else if (legadoCarrinho()) { aplicaCarrinho(legadoCarrinho()); salvaCarrinho(); }
-    if (store) store.removeItem(CK);
-    desenhaPedido();
+  }).then(function () {
+    envioP = null;
+    if (deNovo || S.pendente) return enviaCarrinho(false);
+    marcaSalvo(); guardaLocal();
   });
+  return envioP;
+}
+/* antes do pedido: grava o que estiver pendente. true = o servidor tem o carrinho que está na tela */
+function flushCarrinho() {
+  if (!CTX.ticketId) return Promise.resolve(true);
+  var t0 = Date.now();
+  if (tSalva || S.pendente || S.salvo === 'erro' || !S.confirmado) { S.intencao = true; enviaCarrinho(false); }
+  return (envioP || Promise.resolve()).then(function () { return S.salvo === 'salvo' && !(S.conflito >= t0); }); /* conflito agora: a tela mudou, não segue com o pedido */
+}
+/* se o atendente troca de ticket ou fecha antes da gravação: a foto local fica marcada como pendente e o envio sai na hora */
+window.addEventListener('pagehide', function () {
+  if (!CTX.ticketId) return;
+  var pend = !!tSalva; guardaLocal();
+  if (pend && S.confirmado) enviaCarrinho(true);
+});
+function marcaSalvo() { var el = $('#salvo'); if (!el) return; el.textContent = { salvando: 'salvando...', salvo: 'salvo', erro: 'não salvou' }[S.salvo] || ''; el.style.color = S.salvo === 'erro' ? 'var(--red)' : 'var(--mut)'; }
+function abreCarrinho() {
+  if (!CTX.ticketId) return;
+  var f = CACHE.get('c:' + CTX.ticketId, TTL.carrinho);
+  if (f) { /* volta para a conversa: carrinho e rascunho aparecem na hora, sem webhook */
+    aplicaCarrinho(f.d); S.srvEm = f.d.srv || ''; S.srvSig = f.d.sig || ''; aplicaRascunho(f.d.r); S.salvo = f.d.sujo ? '' : 'salvo'; desenhaPedido();
+    if (f.d.sujo) setTimeout(function () { S.intencao = true; enviaCarrinho(false); }, DWELL); /* alteração que não chegou ao servidor: grava, com conferência */
+    return;
+  }
+  if (!LER_CARRINHO_NA_ABERTURA) return;
+  setTimeout(function () { /* 1a abertura do ticket nesta aba: 1 leitura da Data Table, só se o atendente ficou na conversa */
+    confereServidor().then(function () {
+      if (!S.srvEm && !S.cart.length && legadoCarrinho()) { aplicaCarrinho(legadoCarrinho()); salvaCarrinho(); }
+      if (store) store.removeItem(CK);
+      guardaLocal(); desenhaPedido();
+    });
+  }, DWELL);
 }
 
 /* ---------- layout ---------- */
@@ -201,6 +345,7 @@ function layout() {
 }
 window.addEventListener('resize', layout);
 function abre(aba) {
+  if (aba === 'cliente' || aba === 'compras') garanteContexto(); /* [perf] cliente do ERP sob demanda */
   if (aba !== 'pedido' && document.body.classList.contains('lat')) { S.aba = aba; marcaAba(aba); vaiGrande(); return; }
   S.aba = aba; marcaAba(aba);
   if (aba === 'produtos') setTimeout(function () { $('#q').focus(); }, 0);
@@ -221,25 +366,44 @@ function marcaLoja() { $$('#lojas button').forEach(function (b) { b.classList.to
 var dbT;
 $('#q').addEventListener('input', function () {
   var v = this.value.trim(); $('#limpa').hidden = !v; clearTimeout(dbT);
-  if (v.length >= 3) dbT = setTimeout(function () { buscar(v); }, 450);
+  if (v.length >= 3) dbT = setTimeout(function () { buscar(v); }, 600); /* [perf] 450 -> 600 ms */
 });
 $('#limpa').addEventListener('click', function () { $('#q').value = ''; this.hidden = true; $('#q').focus(); });
 $('#fBusca').addEventListener('submit', function (e) { e.preventDefault(); clearTimeout(dbT); var v = $('#q').value.trim(); if (v.length < 2) return toast('Digite pelo menos 2 letras'); buscar(v); });
 function carregando() { $('#lista').innerHTML = '<div class="sk"></div><div class="sk"></div><div class="sk"></div><div class="sk"></div>'; }
+/* [perf] resultado de busca vale 90 s para repetir sem chamar o n8n e 10 min para reaparecer quando o atendente volta ao ticket */
+function chaveBusca(o) { return 'b:' + o.loja + ':' + (o.tipo === 'busca' ? 't:' + String(o.termo).toLowerCase() : 's:' + o.id); }
+function lembraTela() { if (CTX.ticketId) CACHE.set('t:' + CTX.ticketId, { origem: S.origem }, MAX.t); }
+function pedeLista(acao, extra, seq) {
+  var o = S.origem, k = chaveBusca(o), c = CACHE.get(k, TTL.buscaFresca); lembraTela();
+  if (c) return recebe(c.d, c.em);
+  ensurePromos(); /* promoções entram junto da busca (cache de 10 min): a lista já sai com o preço de oferta */
+  api(acao, Object.assign({ __grupo: 'busca' }, extra)).then(function (j) { if (j.ok) CACHE.set(k, j, MAX.b); if (seq !== S.seq) return; recebe(j); });
+}
 function buscar(termo) {
-  if (S.origem && S.origem.tipo === 'busca' && S.origem.termo === termo && S.origem.loja === S.loja && S.itens.length && !S.forca) return;
+  if (S.origem && S.origem.tipo === 'busca' && S.origem.termo === termo && S.origem.loja === S.loja && S.itens.length && !S.forca && Date.now() - (S.itensEm || 0) < TTL.buscaFresca) return;
   var seq = ++S.seq; S.origem = { tipo: 'busca', termo: termo, loja: S.loja }; carregando(); $('#cab').innerHTML = 'Buscando <b>' + esc(termo) + '</b>...';
-  api('buscar', { termo: termo }).then(function (j) { if (seq !== S.seq) return; recebe(j); });
+  pedeLista('buscar', { termo: termo }, seq);
 }
 function similares(id, nome) {
   var seq = ++S.seq; S.origem = { tipo: 'similar', id: id, nome: nome, loja: S.loja }; abre('produtos'); fechaModal(); carregando();
   $('#cab').innerHTML = 'Buscando similares...';
-  api('similares', { id: id }).then(function (j) { if (seq !== S.seq) return; recebe(j); });
+  pedeLista('similares', { id: id }, seq);
 }
-function recebe(j) {
+function recebe(j, em) {
+  if (j.substituida) return;
   if (!j.ok) { S.itens = []; $('#cab').textContent = ''; $('#lista').innerHTML = '<div class="vaz">' + esc(msgErro(j)) + '</div>'; return; }
+  S.itensEm = em || Date.now();
   S.itens = (j.itens || []).map(aplicaPromo); S.filtro.grupos = {}; S.filtro.labs = {};
   desenhaFiltros(); desenhaLista(); pedeFotos(S.itens.map(function (p) { return p.id; }));
+}
+/* volta para a conversa: a última busca do ticket reaparece se ainda vale (10 min e promoções frescas), sem chamar o n8n */
+function voltaTela() {
+  var t = CTX.ticketId && CACHE.get('t:' + CTX.ticketId, TTL.carrinho), o = t && t.d.origem; if (!o || o.loja !== S.loja) return;
+  if (o.tipo === 'busca') { $('#q').value = o.termo; $('#limpa').hidden = false; }
+  var c = S.promos ? CACHE.get(chaveBusca(o), TTL.buscaVolta) : null; /* sem promoções frescas os preços sairiam sem oferta: aí só devolve o termo */
+  if (c) { S.origem = o; recebe(c.d, c.em); }
+  else if (o.tipo === 'busca') $('#cab').innerHTML = 'Última busca neste ticket: <b>' + esc(o.termo) + '</b>. Tecle Enter para buscar de novo.';
 }
 function passa(p) {
   var f = S.filtro;
@@ -271,9 +435,11 @@ $('#filtros').addEventListener('change', function (e) {
 $('#chips').addEventListener('click', function (e) { var b = e.target.closest('[data-c]'); if (!b) return; S.filtro[b.dataset.c] = !S.filtro[b.dataset.c]; desenhaFiltros(); desenhaLista(); });
 function img(id) { var b = S.fotos[id]; if (!b) return 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#cbd5e1" stroke-width="1.6"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/></svg>'); var t = b.slice(0, 5) === 'iVBOR' ? 'png' : (b.slice(0, 5) === 'UklGR' ? 'webp' : 'jpeg'); return 'data:image/' + t + ';base64,' + b; }
 function pedeFotos(ids) {
+  if (!FOTOS) return; /* [perf] Smart Farma sem fotos: nenhum webhook */
   ids = ids.filter(function (id) { return !(id in S.fotos); }).slice(0, 60); if (!ids.length) return;
   api('fotos', { ids: ids }).then(function (j) {
     if (!j.ok || !j.fotos) return;
+    ids.forEach(function (id) { if (!(id in j.fotos)) S.fotos[id] = ''; }); /* sem foto: não pede de novo */
     Object.keys(j.fotos).forEach(function (k) { S.fotos[k] = j.fotos[k]; });
     $$('img[data-id]').forEach(function (el) { if (S.fotos[el.dataset.id]) el.src = img(el.dataset.id); });
   });
@@ -325,10 +491,15 @@ function abreModal(h) { vaiGrande(); $('#modal').innerHTML = '<button class="ib 
 function fechaModal() { $('#fundo').classList.remove('on'); }
 $('#fundo').addEventListener('click', function (e) { if (e.target === this) fechaModal(); });
 document.addEventListener('keydown', function (e) { if (e.key !== 'Escape') return; if ($('#fundo').classList.contains('on')) return fechaModal(); if (document.body.classList.contains('hospedado') && modo !== 'lateral') manda({ tipo: 'modo', modo: 'lateral' }); });
+var nDet = 0;
 function detalhe(id) {
-  abreModal('<div class="sk" style="height:84px"></div><div class="sk" style="height:140px"></div>');
-  api('detalhe', { id: id }).then(function (j) {
+  var seq = ++nDet, k = 'det:' + S.loja + ':' + id, c = CACHE.get(k, TTL.detalhe);
+  abreModal('<div class="sk" data-espera="' + seq + '" style="height:84px"></div><div class="sk" style="height:140px"></div>');
+  if (!c) ensurePromos();
+  (c ? Promise.resolve(c.d) : api('detalhe', { id: id })).then(function (j) {
+    if (!$('[data-espera="' + seq + '"]') || !$('#fundo').classList.contains('on')) return; /* [perf] fechou o modal ou abriu outro detalhe: não reabre */
     if (!j.ok) { abreModal('<div class="vaz">' + esc(msgErro(j)) + '</div>'); return; }
+    if (!c) CACHE.set(k, j, MAX.det);
     var p = aplicaPromo(j.produto); S.ult = p; pedeFotos([p.id]);
     var lojas = (p.lojas || []).map(function (l) {
       return '<tr><td>' + esc(LOJAS[l.loja] || l.loja) + (l.loja === S.loja ? ' <span class="tg ok">consultando</span>' : '') + '<small class="vsub estreito">' + num(l.estoque) + ' un</small></td><td class="es">' + num(l.estoque) + ' un</td><td>' + (l.de > l.por ? '<s style="color:#94a3b8">' + brl(l.de) + '</s> ' : '') + '<b>' + brl(l.por) + '</b></td><td style="text-align:right">' + (l.loja === S.loja ? '<button class="bt pri pq" data-addd="1" title="Adicionar ao pedido">' + SVG.cart + '<span class="txt"> Adicionar</span></button>' : '') + '</td></tr>';
@@ -373,6 +544,7 @@ function htmlValidade(p) {
 function addCarrinho(p) {
   if (!p) return;
   if (S.status === 'pedido') return toast('Este carrinho já virou pedido. Comece um carrinho novo.');
+  garanteContexto(true); ensurePromos(); /* [perf] começou o pedido: agora sim traz o cliente do ERP */
   var it = S.cart.filter(function (x) { return x.id === p.id && x.loja === S.loja; })[0];
   if (it) it.qtd += 1; else S.cart.push({ id: p.id, nome: p.nome, preco: p.por, de: p.de > 0 ? p.de : p.por, lab: p.lab || '', qtd: 1, loja: S.loja, receita: !!p.receita, estoque: p.estoque });
   if (p.estoque <= 0) toast('Adicionado, mas sem estoque na loja ' + LOJAS[S.loja]);
@@ -386,7 +558,7 @@ function desenhaPedido() {
   reprecifica();
   var c = S.ctx && S.ctx.cliente, t = totais(), ends = (S.ctx && S.ctx.enderecos) || [];
   var cli = '<div class="card"><div class="pcli"><div class="av">' + (c ? esc(ini(c.nome)) : SVG.user) + '</div><div style="min-width:0"><b>' + esc(c ? cap(c.nome) : (P.contactName || 'Cliente')) + '</b><span>' +
-    (c ? 'Cód ERP ' + c.id + (c.cpf ? ' · CPF ' + esc(cpfF(c.cpf)) : '') : (S.ctx ? 'Sem cadastro no ERP' : 'Carregando cliente...')) + '</span></div><button class="lnk" style="margin-left:auto;font-size:12.5px" id="vCli">ver</button></div></div>';
+    (c ? 'Cód ERP ' + c.id + (c.cpf ? ' · CPF ' + esc(cpfF(c.cpf)) : '') : (S.ctx ? 'Sem cadastro no ERP' : (ctxP ? 'Carregando cliente...' : 'Cadastro do ERP vem ao iniciar o pedido'))) + '</span></div><button class="lnk" style="margin-left:auto;font-size:12.5px" id="vCli">ver</button></div></div>';
   var its = S.cart.length ? S.cart.map(function (i, k) {
     var avisos = []; if (i.receita) avisos.push('retém receita'); if (i.loja !== S.loja) avisos.push('loja ' + LOJAS[i.loja]);
     var pr = promoDe(i.id, i.de > 0 ? i.de : i.preco), f = FORMA_PAG[S.pag.id], dica = [];
@@ -398,7 +570,7 @@ function desenhaPedido() {
   }).join('') : '<div class="vaz" style="padding:14px">' + SVG.cart + 'Carrinho vazio</div>';
   var ent = '<div class="seg" id="segEnt" style="width:100%"><button data-e="loja" style="flex:1"' + (S.entrega === 'loja' ? ' class="on"' : '') + '>Retirar na loja</button><button data-e="delivery" style="flex:1"' + (S.entrega === 'delivery' ? ' class="on"' : '') + '>Delivery</button></div>';
   if (S.entrega === 'delivery') {
-    ent += '<div style="margin-top:10px;display:grid;gap:8px"><select class="sl" id="selEnd"><option value="">' + (ends.length ? 'Escolha o endereço de entrega' : 'Cliente sem endereço salvo no ERP') + '</option>' +
+    ent += '<div style="margin-top:10px;display:grid;gap:8px"><select class="sl" id="selEnd"><option value="">' + (ends.length ? 'Escolha o endereço de entrega' : (S.ctx ? 'Cliente sem endereço salvo no ERP' : (ctxP ? 'Carregando endereços do cliente...' : 'Toque para carregar os endereços do cliente'))) + '</option>' +
       ends.map(function (e) { var v = String(e.id); return '<option value="' + v + '"' + (S.end === v ? ' selected' : '') + '>' + esc(cap([e.rua, e.numero].filter(Boolean).join(', ')) + (e.bairro ? ' · ' + cap(e.bairro) : '')) + '</option>'; }).join('') + '<option value="manual"' + (S.end === 'manual' ? ' selected' : '') + '>Digitar outro endereço</option></select>' +
       (S.end === 'manual' ? END.html() : '') +
       '<label class="lin" style="align-items:center"><span>Taxa de entrega<small style="display:block;color:var(--mut);font-weight:500">padrão ' + brl(TAXA_FLOW) + ', pode editar</small></span><input class="in" id="taxa" inputmode="decimal" style="width:110px;text-align:right" value="' + num(S.taxa, 2) + '"></label></div>';
@@ -426,19 +598,46 @@ $('#pedCorpo').addEventListener('click', function (e) {
   if ((q || rm) && S.status === 'pedido') return toast('Este carrinho já virou pedido. Comece um carrinho novo.');
   if (q) { var it = S.cart[Number(q.dataset.k)]; it.qtd = Math.max(1, Math.min(99, it.qtd + Number(q.dataset.q))); }
   else if (rm) S.cart.splice(Number(rm.dataset.rm), 1);
-  else if (en) { S.entrega = en.dataset.e; if (S.entrega === 'delivery' && !S.taxaEd) S.taxa = TAXA_FLOW; if (S.entrega === 'delivery' && !S.end && !((S.ctx && S.ctx.enderecos) || []).length) { S.end = 'manual'; S.focoBusca = true; } }
+  else if (en) { S.entrega = en.dataset.e; if (S.entrega === 'delivery' && !S.taxaEd) S.taxa = TAXA_FLOW; if (S.entrega === 'delivery' && !S.end && S.ctx && !(S.ctx.enderecos || []).length) { S.end = 'manual'; S.focoBusca = true; } }
   else return;
   salvaCarrinho(); desenhaPedido();
 });
+/* [perf] mexeu no pedido (itens, entrega, pagamento, nota, observação): é aí que cliente e promoções são carregados */
+['click', 'focusin'].forEach(function (ev) { $('#pedCorpo').addEventListener(ev, function (e) { if (e.target.closest('#vCli')) return; if (S.cart.length || e.target.closest('[data-e],[data-pg],[data-nt],#cpfNota,#selEnd')) { garanteContexto(true); if (S.cart.length) ensurePromos(); } }); });
+['change', 'input', 'click'].forEach(function (ev) { $('#pedCorpo').addEventListener(ev, agendaFoto); }); /* rascunho na foto local */
 
 /* ---------- cliente ---------- */
+var nCtx = 0, ctxP = null;
 function contexto(extra) {
+  var seq = ++nCtx;
   $('#cliCorpo').innerHTML = '<div class="sk" style="height:120px"></div><div class="sk"></div>';
-  api('contexto', extra || {}).then(function (j) {
-    if (!j.ok) { $('#cliCorpo').innerHTML = '<div class="vaz">' + esc(msgErro(j)) + '</div>'; return; }
+  ctxP = api('contexto', extra || {}).then(function (j) {
+    if (seq !== nCtx) return; /* [perf] resposta velha (o atendente já pediu outro CPF ou código): ignora */
+    ctxP = null;
+    if (!j.ok) { S.ctxFalhou = Date.now(); $('#cliCorpo').innerHTML = '<div class="vaz">' + esc(msgErro(j)) + '</div>'; desenhaPedido(); return; }
+    S.ctxFalhou = 0;
     if (extra && extra.cpf) S.cpfBuscado = extra.cpf;
-    S.ctx = j; if (!S.cpf) S.cpf = cpfInicial(); desenhaCliente(); desenhaCompras(); desenhaPedido(); titulo();
+    usaContexto(j);
+    if (CTX.ticketId) CACHE.set('ctx:' + CTX.ticketId, { j: j, cpfBuscado: S.cpfBuscado || '' }, MAX.ctx);
   });
+  desenhaPedido(); /* cartão mostra "Carregando cliente..." */
+  return ctxP;
+}
+function usaContexto(j) {
+  S.ctx = j; if (!S.cpf) S.cpf = cpfInicial();
+  if (S.entrega === 'delivery' && !S.end && !(j.enderecos || []).length) S.end = 'manual'; /* igual a antes: cliente sem endereço vai para o endereço digitado */
+  desenhaCliente(); desenhaCompras(); desenhaPedido(); titulo();
+}
+/* [perf] cliente do ERP só quando o atendente começa o pedido ou abre Cliente/Compras. auto: gatilho automático, espera 60 s depois de uma falha */
+function garanteContexto(auto) {
+  if (S.ctx) return Promise.resolve();
+  if (ctxP) return ctxP;
+  if (auto && S.ctxFalhou && Date.now() - S.ctxFalhou < 60e3) return Promise.resolve();
+  return contexto();
+}
+function contextoLocal() { /* abertura: cliente que já veio nesta sessão (30 min) aparece sem chamar o n8n */
+  var c = CTX.ticketId && CACHE.get('ctx:' + CTX.ticketId, TTL.contexto); if (!c) return;
+  if (c.d.cpfBuscado) S.cpfBuscado = c.d.cpfBuscado; usaContexto(c.d.j);
 }
 function titulo() {
   var c = S.ctx && S.ctx.cliente;
@@ -539,7 +738,7 @@ function abreEnvioProduto(p) {
   var foto = null;
   modalEnvio('Enviar produto ao cliente', 'Confira o texto. Ele sai no WhatsApp como mensagem sua.', textoProduto(p),
     '<label class="chk" id="envFotoL" hidden style="margin-top:10px"><input type="checkbox" id="envFoto" checked> Enviar com a foto do produto</label><img id="envImg" hidden alt="" style="max-width:140px;border-radius:12px;margin-top:6px;border:1px solid var(--borda)">');
-  api('fotos', { grandes: [p.id] }).then(function (j) {
+  if (FOTOS) api('fotos', { grandes: [p.id] }).then(function (j) { /* [perf] */
     if (j.ok && j.grandes && j.grandes[p.id] && $('#envImg')) { foto = j.grandes[p.id]; $('#envFotoL').hidden = false; $('#envImg').src = 'data:image/jpeg;base64,' + foto; $('#envImg').hidden = false; }
   });
   disparo(function (txt) { var com = foto && $('#envFoto').checked; return com ? { legenda: '🛍️ ' + p.nome, imagem: { b64: foto, nome: 'produto-' + p.id + '.jpg', mime: 'image/jpeg' }, texto: txt } : { texto: txt }; },
@@ -612,6 +811,7 @@ function imagemOrcamento() {
 }
 function abreOrcamento() {
   if (!S.cart.length || !podeEnviar()) return;
+  if (!S.ctx && S.entrega === 'delivery' && S.end && S.end !== 'manual') { toast('Carregando o endereço do cliente...'); garanteContexto().then(function () { if (S.ctx) abreOrcamento(); }); return; } /* [perf] cliente sob demanda */
   modalEnvio('Enviar orçamento ao cliente', 'Confira o texto. Ele sai no WhatsApp como mensagem sua.', textoOrcamento(),
     '<label class="chk" style="margin-top:10px"><input type="checkbox" id="envImgOrc" checked> Enviar também como imagem</label>');
   disparo(function (txt) {
@@ -728,19 +928,24 @@ function abrePedido() {
     }
     var cp = clientePedido();
     var bS = $('#pedSim'), bR = $('#pedReal'); bS.disabled = bR.disabled = true; $('#pedRes').innerHTML = '<div class="sk" style="height:50px"></div>';
-    apiPed('pedido', { modo: modo, nota: S.nota, pagamento: { id: S.pag.id, troco: S.pag.troco, conferido: !!S.pag.conferido }, cliente: { id: cp.id, nome: cp.nome, cpf: S.cpf }, endereco: enderecoPedido() }).then(function (j) {
+    /* [perf] o workflow 14 lê o carrinho do servidor: antes grava o que ainda estiver pendente */
+    flushCarrinho().then(function (salvo) {
+      if (!salvo) { bS.disabled = bR.disabled = false; avisa('O carrinho na tela não está igual ao salvo no servidor. Confira o carrinho e tente de novo.'); return null; }
+      return apiPed('pedido', { modo: modo, nota: S.nota, pagamento: { id: S.pag.id, troco: S.pag.troco, conferido: !!S.pag.conferido }, cliente: { id: cp.id, nome: cp.nome, cpf: S.cpf }, endereco: enderecoPedido() });
+    }).then(function (j) {
+      if (!j) return;
       bS.disabled = bR.disabled = false;
       if (!j.ok) { $('#pedRes').innerHTML = '<div class="aviso" style="border-color:var(--red);color:var(--red)">' + esc(ERROS_PED[j.erro] || ('Não deu certo: ' + j.erro)) + (j.bruto ? '<div style="margin-top:6px;font-size:11px;color:var(--muted,#667);word-break:break-all">Resposta da Trier: ' + esc(j.bruto) + '</div>' : '') + '</div>'; return; }
       var cf = j.conferencia || {};
       var det = 'Ref ' + esc(j.ref) + ' · total ' + brl(Number(cf.conf_total || j.total)) + ' · ' + (cf.conf_itens || 0) + ((cf.conf_itens || 0) === 1 ? ' item' : ' itens') + ' · vendedor ' + esc(cf.conf_vendedor) + ' · ' + esc(cf.conf_transporte || '') + ' · ' + esc(cf.conf_pag || '');
-      if (j.modo === 'real') { S.status = 'pedido'; S.pedidoRef = j.ref; fechaModal(); toast('Pedido ' + j.ref + ' criado no ERP'); desenhaPedido(); }
+      if (j.modo === 'real') { S.status = 'pedido'; S.pedidoRef = j.ref; S.refVista = j.ref; guardaLocal(); if (CTX.ticketId) CACHE.del('ctx:' + CTX.ticketId); fechaModal(); toast('Pedido ' + j.ref + ' criado no ERP'); desenhaPedido(); }
       else $('#pedRes').innerHTML = '<div class="aviso" style="border-color:var(--pri);color:var(--pri-h)">Simulação ok: itens, preço, estoque e vendedor conferidos no Trier. Nada foi enviado.<br>' + det + '</div>';
     });
   };
   $('#pedSim').onclick = function () { vai('dryrun'); };
   $('#pedReal').onclick = function () { vai('real'); };
 }
-$('#btnPed').addEventListener('click', abrePedido);
+$('#btnPed').addEventListener('click', function () { if (S.ctx) return abrePedido(); toast('Carregando o cliente do ERP...'); garanteContexto().then(abrePedido); }); /* [perf] cliente sob demanda */
 
 /* ---------- janela: lateral, solta e tela cheia (o script do Prisme move o iframe) ---------- */
 var HOST = window.parent !== window ? window.parent : null, modo = 'lateral';
@@ -782,5 +987,7 @@ arrasto($('#arrasta'), 'mover'); arrasto($('#canto'), 'redimensionar');
 $('#lanca').addEventListener('click', function (e) { var b = e.target.closest('[data-vai]'); if (b) abre(b.dataset.vai); });
 marcaLoja(); layout(); titulo(); desenhaPedido(); manda({ tipo: 'ola' });
 if (!P.k) { $('#lista').innerHTML = '<div class="vaz">' + ERROS.chave + '. Confira a URL configurada na conexão.</div>'; $('#cliCorpo').innerHTML = '<div class="vaz">' + ERROS.chave + '.</div>'; return; }
-contexto(); carregaCarrinho(); carregaPromos(); setInterval(carregaPromos, 10 * 60 * 1000);
+/* [perf] abrir a conversa não chama o Trier e não liga timer. Aparece na hora o que já está nesta aba (carrinho, rascunho, cliente, última busca,
+   promoções). O cliente vem quando o atendente começa o pedido ou abre Cliente/Compras; as promoções, na 1a busca. */
+promosLocais(); contextoLocal(); abreCarrinho(); voltaTela();
 })();
