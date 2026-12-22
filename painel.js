@@ -541,7 +541,7 @@ function abreEnvioProduto(p) {
   api('fotos', { grandes: [p.id] }).then(function (j) {
     if (j.ok && j.grandes && j.grandes[p.id] && $('#envImg')) { foto = j.grandes[p.id]; $('#envFotoL').hidden = false; $('#envImg').src = 'data:image/jpeg;base64,' + foto; $('#envImg').hidden = false; }
   });
-  disparo(function (txt) { var com = foto && $('#envFoto').checked; return com ? { legenda: txt, imagem: { b64: foto, nome: 'produto-' + p.id + '.jpg', mime: 'image/jpeg' } } : { texto: txt }; },
+  disparo(function (txt) { var com = foto && $('#envFoto').checked; return com ? { legenda: '🛍️ ' + p.nome, imagem: { b64: foto, nome: 'produto-' + p.id + '.jpg', mime: 'image/jpeg' }, texto: txt } : { texto: txt }; },
     function (ok) { return { tipo: 'envio_produto', ref: String(p.id), valor: p.por, detalhe: ok ? 'enviado' : '' }; });
 }
 /* orçamento: os mesmos dados alimentam o texto e a imagem */
@@ -617,7 +617,8 @@ function abreOrcamento() {
     if (!$('#envImgOrc').checked) return { texto: txt };
     return (document.fonts ? document.fonts.ready : Promise.resolve()).then(function () {
       var img = { b64: imagemOrcamento(), nome: 'orcamento.png', mime: 'image/png' };
-      return txt.length <= 1000 ? { legenda: txt, imagem: img } : { legenda: 'Orçamento', imagem: img, texto: txt };
+      /* legenda de mídia perde as quebras de linha no WhatsApp: a imagem vai com legenda de uma linha e o texto formatado segue em mensagem própria */
+      return { legenda: '🧾 Orçamento ' + CLIENTE_NOME, imagem: img, texto: txt };
     });
   }, function () { return { tipo: 'envio_orcamento', ref: String(S.cart.length), valor: totais().tot }; });
 }
