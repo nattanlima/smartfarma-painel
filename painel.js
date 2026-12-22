@@ -461,10 +461,10 @@ function fotosCarrinho() { /* miniaturas do carrinho: as que vieram da busca já
   clearTimeout(tFotoCar); var tk = CTX.ticketId;
   tFotoCar = setTimeout(function () { if (!document.hidden && CTX.ticketId === tk) pedeFotos(S.cart.map(function (i) { return Number(i.id); })); }, 800);
 }
-function fotoGrande(id) { /* foto grande para o cliente: só foto real do produto (o servidor não manda genérica) */
-  if (!FOTOS) return Promise.resolve('');
+function fotoGrande(id) { /* imagem que vai para o cliente: a foto real; sem ela, a caixa Smart Farma que o atendente vê na tela, marcada como ilustrativa */
+  if (!FOTOS) return Promise.resolve({ b: '', ilus: false });
   if (id in grandes) return Promise.resolve(grandes[id]);
-  return api('fotos', { grandes: [id] }).then(function (j) { if (!j.ok) return ''; var b = (j.grandes && j.grandes[id]) || ''; grandes[id] = b; return b; });
+  return api('fotos', { grandes: [id], ilus: 1 }).then(function (j) { if (!j.ok) return { b: '', ilus: false }; var r = { b: (j.grandes && j.grandes[id]) || '', ilus: (j.ilustrativas || []).map(Number).indexOf(id) >= 0 }; grandes[id] = r; return r; });
 }
 function desenhaLista() {
   var vis = S.itens.filter(passa), o = S.origem || {};
@@ -764,13 +764,14 @@ function disparo(montar, evento) {
 }
 function abreEnvioProduto(p) {
   if (!p || !podeEnviar()) return;
-  var foto = null;
+  var foto = null, ilus = false;
   modalEnvio('Enviar produto ao cliente', 'Confira o texto. Ele sai no WhatsApp como mensagem sua.', textoProduto(p),
-    '<label class="chk" id="envFotoL" hidden style="margin-top:10px"><input type="checkbox" id="envFoto" checked> Enviar com a foto do produto</label><img id="envImg" hidden alt="" style="max-width:140px;border-radius:12px;margin-top:6px;border:1px solid var(--borda)">');
-  fotoGrande(Number(p.id)).then(function (b) {
-    if (!b || !$('#envImg')) return; foto = b; $('#envFotoL').hidden = false; $('#envImg').src = 'data:image/jpeg;base64,' + b; $('#envImg').hidden = false;
+    '<label class="chk" id="envFotoL" hidden style="margin-top:10px"><input type="checkbox" id="envFoto" checked> <span id="envFotoT">Enviar com a foto do produto</span></label><img id="envImg" hidden alt="" style="max-width:140px;border-radius:12px;margin-top:6px;border:1px solid var(--borda)">');
+  fotoGrande(Number(p.id)).then(function (r) {
+    if (!r.b || !$('#envImg')) return; foto = r.b; ilus = r.ilus; $('#envFotoL').hidden = false; $('#envImg').src = 'data:image/jpeg;base64,' + r.b; $('#envImg').hidden = false;
+    if (ilus) $('#envFotoT').textContent = 'Enviar com a imagem ilustrativa (produto sem foto real; vai escrito "imagem ilustrativa")';
   });
-  disparo(function (txt) { var com = foto && $('#envFoto').checked; return com ? { legenda: '🛍️ ' + p.nome, imagem: { b64: foto, nome: 'produto-' + p.id + '.jpg', mime: 'image/jpeg' }, texto: txt } : { texto: txt }; },
+  disparo(function (txt) { var com = foto && $('#envFoto').checked; return com ? { legenda: '🛍️ ' + p.nome + (ilus ? ' (imagem ilustrativa)' : ''), imagem: { b64: foto, nome: 'produto-' + p.id + '.jpg', mime: 'image/jpeg' }, texto: txt } : { texto: txt }; },
     function (ok) { return { tipo: 'envio_produto', ref: String(p.id), valor: p.por, detalhe: ok ? 'enviado' : '' }; });
 }
 /* orçamento: os mesmos dados alimentam o texto e a imagem */
