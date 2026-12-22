@@ -833,6 +833,11 @@ function imagemOrcamento(imgs) {
   d.itens.forEach(function (i) {
     if (comFoto) {
       g.save(); caixa(48, y - 22, 44, 44, 9, '#f1f5f9'); var im = imgs[i.id];
+      if (!im) { /* sem foto: o mesmo ícone de caixa do painel, em cinza */
+        var ox = 58, oy = y - 12; g.strokeStyle = '#cbd5e1'; g.lineWidth = 1.6; g.lineJoin = 'round'; g.lineCap = 'round'; g.beginPath();
+        [[21, 8], [12, 3], [3, 8], [3, 16], [12, 21], [21, 16], [21, 8]].forEach(function (q, k) { g[k ? 'lineTo' : 'moveTo'](ox + q[0], oy + q[1]); });
+        g.moveTo(ox + 3, oy + 8); g.lineTo(ox + 12, oy + 13); g.lineTo(ox + 21, oy + 8); g.moveTo(ox + 12, oy + 13); g.lineTo(ox + 12, oy + 21); g.stroke();
+      }
       if (im) { g.beginPath(); g.moveTo(57, y - 22); g.arcTo(92, y - 22, 92, y + 22, 9); g.arcTo(92, y + 22, 48, y + 22, 9); g.arcTo(48, y + 22, 48, y - 22, 9); g.arcTo(48, y - 22, 92, y - 22, 9); g.closePath(); g.clip(); g.fillStyle = '#ffffff'; g.fillRect(48, y - 22, 44, 44); g.drawImage(im, 50, y - 20, 40, 40); }
       g.restore();
     }

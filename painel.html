@@ -67,6 +67,7 @@ body.largo #pedido{display:flex;flex:none;width:360px;border-left:1px solid var(
 #filtros{display:none;width:200px;flex:none;overflow:auto;padding:12px;border-right:1px solid var(--borda);background:var(--card)}
 body.largo #filtros{display:block}
 body.largo #filtros:empty{display:none}
+[hidden]{display:none!important} /* .chk e outros com display próprio escondiam mal: o atributo hidden sempre vence */
 .chk{display:flex;align-items:center;gap:8px;padding:4px 0;cursor:pointer;font-size:13px}
 .chk input{accent-color:var(--pri);margin:0}
 .chk small{color:var(--mut);margin-left:auto}
@@ -258,7 +259,8 @@ html.troca-tema body,html.troca-tema .card,html.troca-tema #topo,html.troca-tema
       <div class="logo"><svg viewBox="0 0 24 24"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg></div>
       <div class="tt"><b id="tTit">Painel de pedidos</b><span id="tSub">Smart Farma</span></div>
     </div>
-    <div class="seg" id="lojas" title="Loja da consulta"><button data-loja="3" class="on">F<span class="lg">ilial 3</span></button></div>
+    <!-- Smart Farma tem uma loja só (filial 3): o seletor fica escondido. Para mais lojas, tirar o hidden e pôr um botão por filial. -->
+    <div class="seg" id="lojas" title="Loja da consulta" hidden><button data-loja="3" class="on">F<span class="lg">ilial 3</span></button></div>
     <div class="modos">
       <button class="ib" data-modo="lateral" title="Coluna do ticket"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg></button>
       <button class="ib" data-modo="janela" title="Janela solta (arraste pelo topo)"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="16" height="14" rx="2"/><path d="M6 6V4h16v12h-4"/></svg></button>
@@ -307,6 +309,6 @@ html.troca-tema body,html.troca-tema .card,html.troca-tema #topo,html.troca-tema
 <div id="canto" title="Arraste para redimensionar"></div>
 <script src="painel-entregas.js?v=19"></script>
 <script src="painel-endereco.js?v=16"></script>
-<script src="painel.js?v=28"></script>
+<script src="painel.js?v=29"></script>
 </body>
 </html>
