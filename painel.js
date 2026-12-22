@@ -130,8 +130,8 @@ function api(acao, extra) {
   if (chave) { voando[chave] = p; p.then(function () { delete voando[chave]; }); }
   return p;
 }
-var ERROS = { chave: 'Painel sem a chave de acesso na URL do iFrame', termo: 'Digite pelo menos 2 letras', banco: 'O banco do ERP não respondeu', nao_encontrado: 'Produto não encontrado' };
-function msgErro(j) { return ERROS[j.erro] || ('Não deu certo: ' + (j.erro || 'erro')); }
+var ERROS = { chave: 'Painel sem a chave de acesso na URL do iFrame', termo: 'Digite pelo menos 2 letras', banco: 'O sistema da farmácia (Trier) não respondeu agora. Espere alguns segundos e tente de novo.', nao_encontrado: 'Produto não encontrado', 'tempo esgotado': 'O sistema demorou para responder. Espere alguns segundos e tente de novo.', 'sem conexão': 'Sem conexão com a internet. Confira a rede e tente de novo.' };
+function msgErro(j) { return ERROS[j.erro] || ('Não deu certo (' + (j.erro || 'erro') + '). Tente de novo; se repetir, mande um print desta tela ao suporte.'); }
 
 /* ---------- promoções do Trier ([18]): preço geral, preço por forma de pagamento e leve mais pague menos ---------- */
 function r2(v) { return Math.round(v * 100) / 100; }
@@ -276,7 +276,7 @@ function confereServidor() {
 }
 function salvaCarrinho(auto) {
   if (!CTX.ticketId) { lsSet(CK, { em: Date.now(), cart: S.cart, entrega: S.entrega, end: S.end, taxa: S.taxa, obs: S.obs }); return; }
-  if (S.status === 'pedido') { guardaLocal(); return; } /* carrinho que virou pedido não volta para 'aberto' por causa de uma observação */
+  if (S.status === 'pedido') { guardaLocal(); if (S.avisouPedido !== S.pedidoRef) { S.avisouPedido = S.pedidoRef; toast('Este carrinho já virou o pedido ' + S.pedidoRef + '. Mudanças aqui ficam só na tela e não vão para o Trier. Para outro pedido, clique em Novo carrinho.', 7000); } return; } /* carrinho que virou pedido não volta para 'aberto' por causa de uma observação */
   if (!auto) S.intencao = true;
   if (!S.intencao) { S.pendente = true; guardaLocal(); return; } /* reprecificação antes de o atendente mexer: vai junto na próxima gravação */
   S.salvo = 'salvando'; marcaSalvo(); clearTimeout(tSalva);
@@ -700,7 +700,7 @@ function podeEnviar() {
   return true;
 }
 function msgEnvio(e) {
-  return { ticket_nao_aberto: 'Aceite o ticket no Prisme antes de enviar', sessao: 'A sessão do Prisme expirou: recarregue a página', ticket: 'Este painel é de outro ticket: abra de novo', sem_resposta: 'O Prisme não respondeu. Confira se o script do painel está atualizado' }[e] || ('Não enviou: ' + e);
+  return { ticket_nao_aberto: 'Este ticket não está em atendimento com você (fechado ou aguardando). No Prisme, clique em Aceitar ou Reabrir o ticket e envie de novo.', sessao: 'A sessão do Prisme expirou: recarregue a página', ticket: 'Este painel é de outro ticket: abra de novo', sem_resposta: 'O Prisme não respondeu. Confira se o script do painel está atualizado' }[e] || ('Não enviou (' + e + '). Tente de novo; se repetir, mande um print ao suporte.');
 }
 function textoProduto(p) {
   var l = ['🛍️ *' + p.nome + '*'], pr = p.promo, fims = [];
@@ -722,6 +722,11 @@ function modalEnvio(tit, sub, texto, extra) {
     '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="bt sec" id="envCancela">Cancelar</button><button class="bt pri" id="envOk">' + SVG.send + ' Enviar ao cliente</button></div>');
   $('#envCancela').onclick = fechaModal;
 }
+function avisoEnvio(b, m) {
+  var d = $('#envRes'); var linha = b.parentNode;
+  if (!d) { d = document.createElement('div'); d.id = 'envRes'; d.className = 'aviso'; d.style.cssText = 'margin:10px 0 0;border-color:var(--red);color:var(--red)'; linha.parentNode.insertBefore(d, linha); }
+  d.textContent = m;
+}
 function disparo(montar, evento) {
   var b = $('#envOk');
   b.onclick = function () {
@@ -729,7 +734,7 @@ function disparo(montar, evento) {
     b.disabled = true; b.textContent = 'Enviando...';
     Promise.resolve(montar(txt)).then(enviaHost).then(function (r) {
       if (r.ok) { fechaModal(); toast('Enviado ao cliente'); api('evento', evento(true)); }
-      else { toast(msgEnvio(r.erro)); b.disabled = false; b.innerHTML = SVG.send + ' Enviar ao cliente'; api('evento', Object.assign(evento(false), { tipo: 'erro_envio', detalhe: String(r.erro).slice(0, 200) })); }
+      else { toast(msgEnvio(r.erro), 7000); avisoEnvio(b, msgEnvio(r.erro)); b.disabled = false; b.innerHTML = SVG.send + ' Enviar ao cliente'; api('evento', Object.assign(evento(false), { tipo: 'erro_envio', detalhe: String(r.erro).slice(0, 200) })); }
     });
   };
 }
@@ -899,7 +904,15 @@ function enviaLink() {
     disparo(function (tx) { return { texto: tx }; }, function () { return { tipo: 'envio_produto', ref: 'link', valor: t.tot, detalhe: 'link cielo' }; });
   });
 }
-var ERROS_PED = { sem_vinculo: 'Seu usuário não está vinculado a um vendedor do ERP. Peça ao administrador para fazer o vínculo.', pagamento: 'Escolha a forma de pagamento.', pagamento_nao_conferido: 'Marque "Pagamento conferido" antes de criar o pedido.', cpf: 'Informe o CPF ou CNPJ do cliente (só números).', cpf_trier: 'A Trier só aceita pedido com o CPF ou CNPJ do cliente. Marque "No CPF" e informe o documento. Consumidor final sem CPF ainda não é aceito.', endereco: 'Escolha ou digite o endereço de entrega.', carrinho_vazio: 'O carrinho está vazio.', lojas_misturadas: 'O carrinho tem itens de lojas diferentes: deixe só uma loja.', ja_criado: 'Este carrinho já virou pedido.', frete: 'Taxa de entrega fora do limite (até R$ 50,00).', real_bloqueado: 'A criação de pedido real ainda está em teste. Use "Simular".', ticket: 'Abra o painel pelo ticket.', usuario: 'Abra o painel pelo ticket.' };
+var ERROS_PED = { sem_vinculo: 'Seu usuário não está vinculado a um vendedor do ERP. Peça ao administrador para fazer o vínculo.', pagamento: 'Escolha a forma de pagamento.', pagamento_nao_conferido: 'Marque "Pagamento conferido" antes de criar o pedido.', cpf: 'Informe o CPF ou CNPJ do cliente (só números).', cpf_trier: 'A Trier só aceita pedido com o CPF ou CNPJ do cliente. Marque "No CPF" e informe o documento. Consumidor final sem CPF ainda não é aceito.', endereco: 'Escolha ou digite o endereço de entrega.', carrinho_vazio: 'O carrinho está vazio.', lojas_misturadas: 'O carrinho tem itens de lojas diferentes: deixe só uma loja.', ja_criado: 'Este carrinho já virou pedido.', frete: 'Taxa de entrega fora do limite (até R$ 50,00).', real_bloqueado: 'A criação de pedido real ainda está em teste. Use "Simular".', ticket: 'Abra o painel pelo ticket.', usuario: 'Abra o painel pelo ticket.',
+  banco: 'O sistema da farmácia (Trier) não respondeu agora e nada foi criado. Espere alguns segundos e clique de novo.',
+  trier_recusou: 'A Trier não confirmou o pedido. Antes de tentar de novo, confira no Trier se o pedido entrou, para não duplicar. Se não entrou, confira cliente, endereço e itens e tente de novo.',
+  interno: 'Erro interno do painel. Confira no Trier se o pedido entrou antes de tentar de novo e avise o suporte.',
+  valor: 'Valor inválido para o Pix.',
+  cielo: 'Link de cartão ainda não está disponível na Smart Farma.',
+  chave: 'Painel sem a chave de acesso. Avise o suporte.',
+  'tempo esgotado': 'O sistema demorou para responder. Antes de tentar de novo, confira no Trier se o pedido entrou, para não duplicar.',
+  'sem conexão': 'Sem conexão com a internet. Confira a rede e tente de novo.' };
 /* endereço digitado: busca por CEP ou rua e Enter para o próximo campo ficam em painel-endereco.js */
 var END = window.PainelEndereco ? window.PainelEndereco({ $: $, $$: $$, S: S, esc: esc, salva: function () { salvaCarrinho(); } }) : { html: function () { return ''; }, liga: function () {} };
 function enderecoPedido() {
@@ -908,6 +921,16 @@ function enderecoPedido() {
   var e = ((S.ctx && S.ctx.enderecos) || []).filter(function (x) { return String(x.id) === S.end; })[0];
   return e ? { cep: e.cep, rua: e.rua, numero: e.numero, bairro: e.bairro, comp: e.compl, ref: e.referencia } : {};
 }
+/* lista tudo o que falta de uma vez, nas mesmas regras do workflow 14 */
+function pendencias(modo, en, pg) {
+  var l = [];
+  if (!pg) l.push('Escolher a forma de pagamento.');
+  else if (S.pag.id === '9' && !S.pag.conferido) l.push('Pix: marcar "Pagamento conferido" quando o comprovante chegar.');
+  if (S.entrega === 'delivery' && !(en && en.rua)) l.push('Endereço de entrega: escolha um endereço ou digite rua e número.');
+  if (S.nota !== 'cliente') { if (modo === 'real') l.push('Nota no CPF: a Trier só aceita pedido com o CPF ou CNPJ do cliente. Marque "No CPF" e informe o documento.'); }
+  else if (!clienteDoCpf() && !cpfValido(S.cpf)) l.push('CPF ou CNPJ do cliente (só números), no campo da Nota fiscal.');
+  return l;
+}
 function abrePedido() {
   if (!S.cart.length) return;
   var t = totais(), c = S.ctx && S.ctx.cliente, en = enderecoPedido(), pg = PAGS.filter(function (p) { return p.id === S.pag.id; })[0];
@@ -915,14 +938,15 @@ function abrePedido() {
   abreModal('<h2 style="margin:0 0 10px;color:var(--tit);font-size:17px">Conferir pedido</h2>' + linhas +
     (t.tx ? '<div class="lin"><span>Taxa de entrega</span><b>' + brl(t.tx) + '</b></div>' : '') +
     '<div class="tot"><span>Total</span><span>' + brl(t.tot) + '</span></div>' +
-    '<div class="grade" style="margin-top:12px"><div><small>Cliente</small><b style="font-size:13px">' + esc(cap(clientePedido().nome) || 'Sem cadastro') + (S.nota === 'cliente' ? (clienteDoCpf() ? '' : ' <span style="font-weight:400;color:var(--sub)">(cadastro novo)</span>') : '') + '</b></div><div><small>Entrega</small><b style="font-size:13px">' + (S.entrega === 'delivery' ? esc(cap([en.rua, en.numero].filter(Boolean).join(', ') || 'sem endereço')) : 'Retirada na loja ' + LOJAS[S.loja]) + '</b></div><div><small>Pagamento</small><b style="font-size:13px">' + (pg ? pg.nome + (precisaConferir() ? (S.pag.conferido ? ', conferido' : ', não conferido') : '') : 'não escolhido') + '</b></div><div><small>Nota</small><b style="font-size:13px">' + (S.nota === 'cliente' ? 'CPF ' + esc(cpfF(S.cpf) || 'não informado') : 'Consumidor final') + '</b></div></div>' +
+    '<div class="grade" style="margin-top:12px"><div><small>Cliente</small><b style="font-size:13px">' + esc(cap(clientePedido().nome) || 'Sem cadastro') + (S.nota === 'cliente' ? (clienteDoCpf() ? '' : ' <span style="font-weight:400;color:var(--sub)">(cadastro novo)</span>') : '') + '</b></div><div><small>Entrega</small><b style="font-size:13px">' + (S.entrega === 'delivery' ? esc(cap([en.rua, en.numero].filter(Boolean).join(', ') || 'sem endereço')) : 'Retirada na loja ' + LOJAS[S.loja]) + '</b></div><div><small>Pagamento</small><b style="font-size:13px">' + (pg ? pg.nome + (precisaConferir() ? (S.pag.conferido ? ', conferido' : ', não conferido') : '') + (S.pag.id === '1' && S.pag.troco ? ', troco para ' + esc(S.pag.troco) : '') : 'não escolhido') + '</b></div><div><small>Nota</small><b style="font-size:13px">' + (S.nota === 'cliente' ? (String(S.cpf || '').length === 14 ? 'CNPJ ' : 'CPF ') + esc(cpfF(S.cpf) || 'não informado') : 'Consumidor final') + '</b></div></div>' +
     '<div id="pedRes" style="margin-top:12px"></div><div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px;flex-wrap:wrap"><button class="bt sec" id="pedCancela">Voltar</button><button class="bt sec" id="pedSim">Simular (não grava)</button><button class="bt pri" id="pedReal">Criar pedido no ERP</button></div>');
   $('#pedCancela').onclick = fechaModal;
   var vai = function (modo) {
     var avisa = function (m) { $('#pedRes').innerHTML = '<div class="aviso" style="border-color:var(--red);color:var(--red)">' + esc(m) + '</div>'; };
-    if (modo === 'real' && S.nota !== 'cliente') return avisa(ERROS_PED.cpf_trier);
+    var avisaLista = function (l) { $('#pedRes').innerHTML = '<div class="aviso" style="border-color:var(--red);color:var(--red)"><b>' + (modo === 'real' ? 'Para criar o pedido, falta:' : 'Para simular, falta:') + '</b>' + l.map(function (x) { return '<div style="margin-top:4px">• ' + esc(x) + '</div>'; }).join('') + '</div>'; };
+    var falta = pendencias(modo, en, pg);
+    if (falta.length) return avisaLista(falta);
     if (modo === 'real' && !clienteDoCpf()) {
-      if (!cpfValido(S.cpf)) return avisa(ERROS_PED.cpf);
       if (S.cpfBuscado !== S.cpf) { contexto({ cpf: S.cpf }); return avisa('Conferindo o CPF no Trier. Tente de novo em alguns segundos.'); }
       if ((S.nomeNovo || '').split(' ').filter(Boolean).length < 2) return avisa('CPF sem cadastro no Trier: informe o nome completo do cliente (nome e sobrenome) para criar o cadastro.');
     }
@@ -935,10 +959,10 @@ function abrePedido() {
     }).then(function (j) {
       if (!j) return;
       bS.disabled = bR.disabled = false;
-      if (!j.ok) { $('#pedRes').innerHTML = '<div class="aviso" style="border-color:var(--red);color:var(--red)">' + esc(ERROS_PED[j.erro] || ('Não deu certo: ' + j.erro)) + (j.bruto ? '<div style="margin-top:6px;font-size:11px;color:var(--muted,#667);word-break:break-all">Resposta da Trier: ' + esc(j.bruto) + '</div>' : '') + '</div>'; return; }
+      if (!j.ok) { $('#pedRes').innerHTML = '<div class="aviso" style="border-color:var(--red);color:var(--red)">' + esc(ERROS_PED[j.erro] || ('Não deu certo: ' + j.erro)) + (j.ref && (j.erro === 'trier_recusou' || j.erro === 'interno' || j.erro === 'tempo esgotado') ? '<div style="margin-top:6px">Ref do pedido: <b>' + esc(j.ref) + '</b></div>' : '') + (j.bruto ? '<div style="margin-top:6px;font-size:11px;color:var(--muted,#667);word-break:break-all">Detalhe técnico (para o suporte): ' + esc(j.bruto) + '</div>' : '') + '</div>'; return; }
       var cf = j.conferencia || {};
       var det = 'Ref ' + esc(j.ref) + ' · total ' + brl(Number(cf.conf_total || j.total)) + ' · ' + (cf.conf_itens || 0) + ((cf.conf_itens || 0) === 1 ? ' item' : ' itens') + ' · vendedor ' + esc(cf.conf_vendedor) + ' · ' + esc(cf.conf_transporte || '') + ' · ' + esc(cf.conf_pag || '');
-      if (j.modo === 'real') { S.status = 'pedido'; S.pedidoRef = j.ref; S.refVista = j.ref; guardaLocal(); if (CTX.ticketId) CACHE.del('ctx:' + CTX.ticketId); fechaModal(); toast('Pedido ' + j.ref + ' criado no ERP'); desenhaPedido(); }
+      if (j.modo === 'real') { S.status = 'pedido'; S.pedidoRef = j.ref; S.refVista = j.ref; guardaLocal(); if (CTX.ticketId) CACHE.del('ctx:' + CTX.ticketId); fechaModal(); toast('Pedido ' + j.ref + ' criado no Trier' + (j.codigo_pedido ? ' (venda ' + j.codigo_pedido + ')' : ''), 6000); desenhaPedido(); }
       else $('#pedRes').innerHTML = '<div class="aviso" style="border-color:var(--pri);color:var(--pri-h)">Simulação ok: itens, preço, estoque e vendedor conferidos no Trier. Nada foi enviado.<br>' + det + '</div>';
     });
   };
